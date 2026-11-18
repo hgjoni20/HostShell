@@ -1,0 +1,16 @@
+version: '3.8'
+
+services:
+  minipaas-engine:
+    build: .
+    container_name: minipaas-engine-test
+    ports:
+      - "4000:4000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data:/app/data
+      - ./builds:/home/linuxmint/minipaas/builds
+    environment:
+      - PORT=4000
+      - SERVER_IP=127.0.0.1
+    restart: unless-stopped

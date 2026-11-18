@@ -16,7 +16,10 @@ app.use(express.static(path.join(__dirname, 'public')));
 // Rrugët e API-së së Mini-PaaS
 app.use('/api', deployRoutes);
 
-// Menaxhuesi global i gabimeve
+
+
+const { startContainerMonitor } = require('./src/services/healthService');
+
 app.use(errorHandler);
 
 app.listen(PORT, '0.0.0.0', () => {

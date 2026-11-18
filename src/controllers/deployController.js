@@ -1,24 +1,19 @@
 const fs = require('fs');
 const path = require('path');
-const { cloneRepository } = require('../services/gitService');
+const { cloneRepository, BUILDS_ROOT } = require('../services/gitService');
 const { buildAndRunContainer, removeContainer, getContainerLogs } = require('../services/dockerService');
-const { applyCaddyRoute, removeCaddyRoute } = require('../services/caddyService');
-
-const DATA_FILE = path.resolve(__dirname, '../../data/services.json');
-
-function readServices() {
-    if (!fs.existsSync(DATA_FILE)) return [];
-    return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-}
-
-function writeServices(list) {
-    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-    fs.writeFileSync(DATA_FILE, JSON.stringify(list, null, 2));
-}
+const { applyCaddyRoute, removeCaddyRoute, SERVER_IP } = require('../services/caddyService');
+const {
+    allocateHostPort,
+    upsertProject,
+    getAllProjects,
+    deleteProjectByName
+} = require('../services/dbService');
+const { verifyAllContainers } = require('../services/healthService');
 
 async function listServices(req, res, next) {
     try {
-        res.json({ success: true, services: readServices() });
+        res.json({ success: true, services: getAllProjects() });
     } catch (err) {
         next(err);
     }
@@ -29,32 +24,57 @@ async function createOrDeployService(req, res, next) {
     const serviceName = config.general.name;
 
     try {
-        // 1. Klonimi i kodit nga Git
+        // 1. Aloko një portë unike në 127.0.0.1 për këtë projekt
+        const hostPort = allocateHostPort(serviceName);
+
+        // 2. Klonimi i kodit nga Git
         const buildDir = await cloneRepository(serviceName, config.build.repoUrl, config.build.branch);
 
-        // 2. Ndërtimi dhe nisja e kontejnerit Docker
-        const containerId = await buildAndRunContainer(buildDir, config);
+        // 3. Ndërtimi dhe nisja e kontejnerit Docker (127.0.0.1:hostPort -> internalPort)
+        const { containerId, dockerfilePath } = await buildAndRunContainer(buildDir, config, hostPort);
 
-        // 3. Përditësimi i Caddy Reverse Proxy
-        applyCaddyRoute(config);
+        // 4. Përditësimi i Caddy Reverse Proxy
+        applyCaddyRoute(config, hostPort);
 
-        // 4. Ruajtja e gjendjes së shërbimit
-        const services = readServices().filter(s => s.general.name !== serviceName);
-        const record = {
+        // 5. Ruajtja në SQLite (tabela projects)
+        const status = config.operations?.maintenanceMode ? 'maintenance' : 'live';
+        const url = `http://${serviceName}.${SERVER_IP}.nip.io`;
+        const now = new Date().toISOString();
+
+        const dbRecord = {
             id: `srv-${Date.now().toString(36)}`,
-            containerId: containerId.slice(0, 12),
-            updatedAt: new Date().toISOString(),
-            status: config.operations.maintenanceMode ? 'maintenance' : 'live',
-            url: `http://${serviceName}.192.168.1.21.nip.io`,
-            ...config
+            user_id: 1,
+            name: serviceName,
+            repo_url: config.build.repoUrl,
+            branch: config.build.branch || 'main',
+            dockerfile_path: dockerfilePath,
+            env_json: JSON.stringify(config.environment || {}),
+            container_port: Number(config.networking.internalPort),
+            host_port: hostPort,
+            url,
+            compute_plan: config.general.computePlan || 'standard',
+            maintenance_mode: config.operations?.maintenanceMode ? 1 : 0,
+            container_id: containerId.slice(0, 12),
+            status,
+            config_json: JSON.stringify(config),
+            updated_at: now
         };
-        services.push(record);
-        writeServices(services);
+
+        upsertProject(dbRecord);
 
         res.status(201).json({
             success: true,
-            message: `Shërbimi '${serviceName}' u publikua me sukses.`,
-            service: record
+            message: `Shërbimi '${serviceName}' u publikua me sukses në portën e brendshme ${hostPort}.`,
+            service: {
+                id: dbRecord.id,
+                containerId: dbRecord.container_id,
+                updatedAt: now,
+                status,
+                url,
+                hostPort,
+                dockerfilePath,
+                ...config
+            }
         });
     } catch (err) {
         next(err);
@@ -66,9 +86,13 @@ async function deleteService(req, res, next) {
     try {
         await removeContainer(name);
         removeCaddyRoute(name);
+        deleteProjectByName(name);
 
-        const updated = readServices().filter(s => s.general.name !== name);
-        writeServices(updated);
+        // Pastro edhe skedarët e kodit të klonuar
+        const buildDir = path.join(BUILDS_ROOT, name);
+        if (fs.existsSync(buildDir)) {
+            fs.rmSync(buildDir, { recursive: true, force: true });
+        }
 
         res.json({ success: true, message: `Shërbimi '${name}' u fshi plotësisht.` });
     } catch (err) {
@@ -86,4 +110,19 @@ async function fetchLogs(req, res, next) {
     }
 }
 
-module.exports = { listServices, createOrDeployService, deleteService, fetchLogs };
+async function checkContainersEndpoint(req, res, next) {
+    try {
+        const report = await verifyAllContainers();
+        res.json({ success: true, report });
+    } catch (err) {
+        next(err);
+    }
+}
+
+module.exports = {
+    listServices,
+    createOrDeployService,
+    deleteService,
+    fetchLogs,
+    checkContainersEndpoint
+};

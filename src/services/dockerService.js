@@ -15,8 +15,7 @@ function generateDockerfile(buildDir, config) {
     const { build, deploy, networking } = config;
     const dockerfilePath = path.join(buildDir, 'Dockerfile');
 
-    // Nëse projekti ka Dockerfile-in e vet, mos e mbishkruaj
-    if (fs.existsSync(dockerfilePath)) return;
+    if (fs.existsSync(dockerfilePath)) return dockerfilePath;
 
     const workDir = build.rootDirectory ? `/app/${build.rootDirectory}` : '/app';
     const preDeploy = deploy.preDeployCommand ? `RUN ${deploy.preDeployCommand}` : '';
@@ -31,42 +30,42 @@ EXPOSE ${networking.internalPort}
 CMD ["sh", "-c", "${deploy.startCommand.replace(/"/g, '\\"')}"]
 `;
     fs.writeFileSync(dockerfilePath, content);
+    return dockerfilePath;
 }
 
-async function buildAndRunContainer(buildDir, config) {
+async function buildAndRunContainer(buildDir, config, hostPort) {
     const { general, networking, environment } = config;
     const serviceName = general.name;
     const imageTag = `minipaas/${serviceName}:latest`;
     const plan = COMPUTE_PLANS[general.computePlan] || COMPUTE_PLANS.standard;
 
-    // 1. Gjenero Dockerfile nëse mungon
-    generateDockerfile(buildDir, config);
+    // 1. Gjenero Dockerfile dhe merr rrugën e tij për DB
+    const dockerfilePath = generateDockerfile(buildDir, config);
 
-    // 2. Ndërto imazhin Docker (pa shell injection përmes execFileSync)
+    // 2. Ndërto imazhin Docker
     execFileSync('docker', ['build', '-t', imageTag, buildDir], { stdio: 'inherit' });
 
     // 3. Ndalo dhe fshi kontejnerin e vjetër nëse ekziston
     try {
         const existing = docker.getContainer(serviceName);
-        await existing.stop();
-        await existing.remove();
-    } catch (_) {
-        // Kontejneri nuk ekzistonte
-    }
+        await existing.stop().catch(() => {});
+        await existing.remove().catch(() => {});
+    } catch (_) {}
 
     // 4. Përgatit variablat e mjedisit (.env)
     const envArray = Object.entries(environment || {}).map(([k, v]) => `${k}=${v}`);
     const internalPortStr = `${networking.internalPort}/tcp`;
 
-    // 5. Krijo dhe nis kontejnerin e izoluar në 127.0.0.1
+    // 5. Krijo kontejnerin: 127.0.0.1:hostPort -> container:internalPort
     const container = await docker.createContainer({
         Image: imageTag,
         name: serviceName,
+        Tty: true, // E bën output-in e log-eve tekst të pastër pa 8-byte binary headers
         Env: envArray,
         ExposedPorts: { [internalPortStr]: {} },
         HostConfig: {
             PortBindings: {
-                [internalPortStr]: [{ HostIp: '127.0.0.1', HostPort: String(networking.internalPort) }]
+                [internalPortStr]: [{ HostIp: '127.0.0.1', HostPort: String(hostPort) }]
             },
             RestartPolicy: { Name: 'unless-stopped' },
             Memory: plan.memoryBytes,
@@ -75,7 +74,22 @@ async function buildAndRunContainer(buildDir, config) {
     });
 
     await container.start();
-    return container.id;
+    return { containerId: container.id, dockerfilePath };
+}
+
+async function inspectContainerState(serviceName) {
+    try {
+        const container = docker.getContainer(serviceName);
+        const info = await container.inspect();
+        return {
+            exists: true,
+            running: info.State.Running,
+            status: info.State.Status,
+            containerId: info.Id.slice(0, 12)
+        };
+    } catch (_) {
+        return { exists: false, running: false, status: 'missing', containerId: null };
+    }
 }
 
 async function removeContainer(serviceName) {
@@ -95,4 +109,10 @@ async function getContainerLogs(serviceName, tail = 100) {
     return logsBuffer.toString('utf8');
 }
 
-module.exports = { buildAndRunContainer, removeContainer, getContainerLogs };
+module.exports = {
+    docker,
+    buildAndRunContainer,
+    inspectContainerState,
+    removeContainer,
+    getContainerLogs
+};
