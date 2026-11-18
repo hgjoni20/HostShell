@@ -1,16 +1,41 @@
-version: '3.8'
-
 services:
-  minipaas-engine:
+  app:
     build: .
-    container_name: minipaas-engine-test
-    ports:
-      - "4000:4000"
+    container_name: minipaas-engine
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=test
+      - PORT=4000
+    expose:
+      - "4000"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data:/app/data
-      - ./builds:/home/linuxmint/minipaas/builds
-    environment:
-      - PORT=4000
-      - SERVER_IP=127.0.0.1
+      - ./Caddyfile:/etc/caddy/Caddyfile
+    networks:
+      - paas-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: minipaas-caddy
     restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+    networks:
+      - paas-net
+
+networks:
+  paas-net:
+    name: paas-net
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:

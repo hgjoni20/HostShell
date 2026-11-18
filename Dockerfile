@@ -1,23 +1,26 @@
-# Përdor imazhin zyrtar dhe të lehtë të Node.js
-FROM node:20-alpine
+# node version 
+FROM node:22-alpine
 
-# Vendos direktorinë e punës brenda kontejnerit
+# installing the building tools 
+RUN apk add --no-cache python3 make g++ build-base docker-cli
+
+# setup the directoyes 
 WORKDIR /app
 
-# Kopjo skedarët e varësive fillimisht për të shfrytëzuar cache-in e Docker
+# copying package files 
 COPY package*.json ./
 
-# Instalo vetëm varësitë e prodhimit
-RUN npm install --production
+# install dependencies
+RUN npm ci --omit=dev
 
-# Kopjo pjesën tjetër të kodit të projektit
+# copy the other part of the code 
 COPY . .
 
-# Krijo dhe siguro direktorinë e databazës
+# create the database directory 
 RUN mkdir -p /app/data
 
-# Ekspozo portën e aplikacionit
+# expose the port 
 EXPOSE 4000
 
-# Komanda për të nisur serverin
+# starting command 
 CMD ["node", "server.js"]
