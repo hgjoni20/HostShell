@@ -4,3 +4,11 @@
 
 // node modules 
 node_modules
+
+
+// caddy configuration files for conatiners 
+caddy-conf/
+
+
+// database 
+data/
