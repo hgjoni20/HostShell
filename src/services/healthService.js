@@ -1,26 +1,35 @@
 const fs = require('fs');
-const { docker, inspectContainerState } = require('./dockerService');
+const { docker, inspectContainerState, checkDockerHealth } = require('./dockerService');
 const { getAllProjects, updateProjectStatus } = require('./dbService');
 
 async function verifyAllContainers() {
+    const dockerStatus = await checkDockerHealth();
+    if (!dockerStatus.ok) return [];
+
     const projects = getAllProjects();
     const report = [];
 
     for (const proj of projects) {
         const name = proj.general.name;
+
+        // Mos ndërhy tek projektet që po ndërtohen aktualisht
+        if (proj.status === 'building') {
+            report.push({ name, status: 'building', hostPort: proj.hostPort });
+            continue;
+        }
+
         const state = await inspectContainerState(name);
-        const dockerfileExists = fs.existsSync(proj.dockerfilePath);
+        const dockerfileExists = Boolean(proj.dockerfilePath) && fs.existsSync(proj.dockerfilePath);
 
         let newStatus = proj.status;
 
         if (proj.operations?.maintenanceMode) {
             newStatus = 'maintenance';
         } else if (!state.exists) {
-            newStatus = 'missing';
+            newStatus = proj.status === 'failed' ? 'failed' : 'missing';
         } else if (state.running) {
             newStatus = 'live';
-        } else {
-            // Vetë-shërim (Self-healing): provo ta ndezësh nëse është ndalur
+        } else if (proj.status !== 'failed') {
             try {
                 await docker.getContainer(name).start();
                 newStatus = 'live';

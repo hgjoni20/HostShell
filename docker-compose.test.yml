@@ -6,12 +6,15 @@ services:
     environment:
       - NODE_ENV=test
       - PORT=4000
+      - ENABLE_CADDY=true
+      - BASE_DOMAIN=localhost
+      - CADDY_HTTPS=false
     expose:
       - "4000"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data:/app/data
-      - ./Caddyfile:/etc/caddy/Caddyfile
+      - ./caddy-conf:/etc/caddy/conf.d
     networks:
       - paas-net
 
@@ -22,8 +25,11 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile
+      - ./caddy-conf:/etc/caddy/conf.d
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

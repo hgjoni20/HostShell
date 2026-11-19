@@ -8,12 +8,9 @@ if (!fs.existsSync(DATA_DIR)) {
 }
 
 const db = new Database(path.join(DATA_DIR, 'minipaas.db'));
-
-// Aktivizojmë WAL mode për lexime/shkrime paralele të shpejta
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-// Krijimi i tabelave Users dhe Projects sipas skemës arkitekturore
 db.exec(`
     CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -28,7 +25,7 @@ db.exec(`
         name TEXT UNIQUE NOT NULL,
         repo_url TEXT NOT NULL,
         branch TEXT DEFAULT 'main',
-        dockerfile_path TEXT NOT NULL,
+        dockerfile_path TEXT NOT NULL DEFAULT '',
         env_json TEXT DEFAULT '{}',
         container_port INTEGER NOT NULL,
         host_port INTEGER UNIQUE NOT NULL,
@@ -36,8 +33,10 @@ db.exec(`
         compute_plan TEXT DEFAULT 'standard',
         maintenance_mode INTEGER DEFAULT 0,
         container_id TEXT,
-        status TEXT DEFAULT 'live',
+        status TEXT DEFAULT 'building',
         config_json TEXT NOT NULL,
+        build_logs TEXT DEFAULT '',
+        last_error TEXT,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
@@ -47,13 +46,20 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_projects_host_port ON projects(host_port);
 `);
 
-// Krijojmë një përdorues admin fillestar (ID = 1) që Foreign Key të funksionojë direkt
+// Migrim i sigurt për databaza ekzistuese
+const existingCols = db.prepare('PRAGMA table_info(projects)').all().map(c => c.name);
+if (!existingCols.includes('build_logs')) {
+    db.exec("ALTER TABLE projects ADD COLUMN build_logs TEXT DEFAULT ''");
+}
+if (!existingCols.includes('last_error')) {
+    db.exec('ALTER TABLE projects ADD COLUMN last_error TEXT');
+}
+
 db.prepare(`
     INSERT OR IGNORE INTO users (id, email, hash)
     VALUES (1, 'admin@minipaas.local', '$2b$10$defaultAdminHashPlaceholder')
 `).run();
 
-// Gjen portën e parë të lirë për localhost (duke filluar nga 10000)
 function allocateHostPort(serviceName) {
     const existing = db.prepare('SELECT host_port FROM projects WHERE name = ?').get(serviceName);
     if (existing) return existing.host_port;
@@ -73,11 +79,13 @@ function upsertProject(projectData) {
         INSERT INTO projects (
             id, user_id, name, repo_url, branch, dockerfile_path,
             env_json, container_port, host_port, url, compute_plan,
-            maintenance_mode, container_id, status, config_json, updated_at
+            maintenance_mode, container_id, status, config_json,
+            build_logs, last_error, updated_at
         ) VALUES (
             @id, @user_id, @name, @repo_url, @branch, @dockerfile_path,
             @env_json, @container_port, @host_port, @url, @compute_plan,
-            @maintenance_mode, @container_id, @status, @config_json, @updated_at
+            @maintenance_mode, @container_id, @status, @config_json,
+            @build_logs, @last_error, @updated_at
         )
         ON CONFLICT(name) DO UPDATE SET
             repo_url = excluded.repo_url,
@@ -91,9 +99,33 @@ function upsertProject(projectData) {
             container_id = excluded.container_id,
             status = excluded.status,
             config_json = excluded.config_json,
+            build_logs = excluded.build_logs,
+            last_error = excluded.last_error,
             updated_at = excluded.updated_at
     `);
     stmt.run(projectData);
+}
+
+function appendBuildLog(name, line) {
+    const timestamp = new Date().toISOString().split('T')[1].slice(0, 8);
+    const entry = `[${timestamp}] ${line}\n`;
+    db.prepare(`
+        UPDATE projects
+        SET build_logs = COALESCE(build_logs, '') || ?, updated_at = ?
+        WHERE name = ?
+    `).run(entry, new Date().toISOString(), name);
+}
+
+function updateProjectDeployResult(name, { status, containerId = null, dockerfilePath = null, lastError = null }) {
+    db.prepare(`
+        UPDATE projects
+        SET status = ?,
+            container_id = COALESCE(?, container_id),
+            dockerfile_path = COALESCE(?, dockerfile_path),
+            last_error = ?,
+            updated_at = ?
+        WHERE name = ?
+    `).run(status, containerId, dockerfilePath, lastError, new Date().toISOString(), name);
 }
 
 function getAllProjects() {
@@ -104,8 +136,10 @@ function getAllProjects() {
         updatedAt: row.updated_at,
         status: row.status,
         url: row.url,
+        previewUrl: `/preview/${row.name}/`,
         hostPort: row.host_port,
         dockerfilePath: row.dockerfile_path,
+        lastError: row.last_error,
         ...JSON.parse(row.config_json)
     }));
 }
@@ -117,10 +151,10 @@ function getProjectByName(name) {
 function updateProjectStatus(name, status, containerId = null) {
     if (containerId) {
         db.prepare('UPDATE projects SET status = ?, container_id = ?, updated_at = ? WHERE name = ?')
-          .run(status, containerId, new Date().toISOString(), name);
+            .run(status, containerId, new Date().toISOString(), name);
     } else {
         db.prepare('UPDATE projects SET status = ?, updated_at = ? WHERE name = ?')
-          .run(status, new Date().toISOString(), name);
+            .run(status, new Date().toISOString(), name);
     }
 }
 
@@ -132,6 +166,8 @@ module.exports = {
     db,
     allocateHostPort,
     upsertProject,
+    appendBuildLog,
+    updateProjectDeployResult,
     getAllProjects,
     getProjectByName,
     updateProjectStatus,

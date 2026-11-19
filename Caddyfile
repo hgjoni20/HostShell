@@ -1,7 +1,5 @@
-http://localhost {
+:80 {
     reverse_proxy minipaas-engine:4000
 }
-# Shembull për një subdomen testi që i drejtohet një kontejneri të krijuar dinamikisht
-http://test-app.localhost {
-    reverse_proxy emri_kontejnerit_te_ri:8080
-}
+
+import /etc/caddy/conf.d/*.conf
