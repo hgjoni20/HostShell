@@ -13,8 +13,10 @@ const {
 const {
     applyCaddyRoute,
     removeCaddyRoute,
+    normalizeServiceName,
     BASE_DOMAIN,
     CADDY_ENABLED,
+    CADDY_IN_DOCKER,
     USE_HTTPS
 } = require('../services/caddyService');
 const {
@@ -30,8 +32,10 @@ const {
 const { verifyAllContainers } = require('../services/healthService');
 
 function buildPrimaryServiceUrl(serviceName, networking = {}) {
+    const safeName = normalizeServiceName(serviceName);
+
     if (!CADDY_ENABLED) {
-        return `/preview/${serviceName}/`;
+        return `/preview/${safeName}/`;
     }
 
     if (networking.customDomain && String(networking.customDomain).trim()) {
@@ -41,10 +45,10 @@ function buildPrimaryServiceUrl(serviceName, networking = {}) {
 
     if (networking.enableSubdomain !== false) {
         const protocol = USE_HTTPS && BASE_DOMAIN !== 'localhost' ? 'https' : 'http';
-        return `${protocol}://${serviceName}.${BASE_DOMAIN}`;
+        return `${protocol}://${safeName}.${BASE_DOMAIN}`;
     }
 
-    return `/preview/${serviceName}/`;
+    return `/preview/${safeName}/`;
 }
 
 async function systemStatus(req, res) {
@@ -53,6 +57,7 @@ async function systemStatus(req, res) {
         success: true,
         docker,
         caddyEnabled: CADDY_ENABLED,
+        caddyInDocker: CADDY_IN_DOCKER,
         baseDomain: BASE_DOMAIN
     });
 }
@@ -262,15 +267,19 @@ function proxyToService(req, res) {
         return res.redirect(301, `/preview/${name}/`);
     }
 
+    const containerName = normalizeServiceName(project.name);
+    const targetHost = CADDY_IN_DOCKER ? containerName : '127.0.0.1';
+    const targetPort = CADDY_IN_DOCKER ? project.container_port : project.host_port;
+
     const proxyReq = http.request(
         {
-            hostname: 'host.docker.internal',
-            port: project.host_port,
+            hostname: targetHost,
+            port: targetPort,
             path: req.url || '/',
             method: req.method,
             headers: {
                 ...req.headers,
-                host: req.headers.host || `127.0.0.1:${project.host_port}`
+                host: req.headers.host || `${targetHost}:${targetPort}`
             }
         },
         (proxyRes) => {
@@ -282,7 +291,7 @@ function proxyToService(req, res) {
     proxyReq.on('error', (err) => {
         if (!res.headersSent) {
             res.status(502).send(`
-                <h2>502 Bad Gateway — '${name}' nuk po përgjigjet në portën ${project.host_port}</h2>
+                <h2>502 Bad Gateway — '${name}' nuk po përgjigjet në ${targetHost}:${targetPort}</h2>
                 <p>Statusi aktual: <b>${project.status}</b></p>
                 <p>Gabimi: <code>${err.message}</code></p>
                 <p>Kontrollo nëse aplikacioni dëgjon realisht në portën <code>${project.container_port}</code> (0.0.0.0).</p>

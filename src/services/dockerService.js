@@ -2,6 +2,11 @@ const Docker = require('dockerode');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const {
+    normalizeServiceName,
+    CADDY_IN_DOCKER,
+    CADDY_CONTAINER
+} = require('./caddyService');
 
 const docker = new Docker({ socketPath: '/var/run/docker.sock' });
 
@@ -21,6 +26,30 @@ async function checkDockerHealth() {
             error: `Docker Engine nuk u arrit (/var/run/docker.sock): ${err.message}`
         };
     }
+}
+
+async function resolveDockerNetwork(onLog = () => {}) {
+    if (process.env.DOCKER_NETWORK && process.env.DOCKER_NETWORK.trim()) {
+        return process.env.DOCKER_NETWORK.trim();
+    }
+
+    if (!CADDY_IN_DOCKER) {
+        return null;
+    }
+
+    try {
+        const caddyInfo = await docker.getContainer(CADDY_CONTAINER).inspect();
+        const networks = Object.keys(caddyInfo?.NetworkSettings?.Networks || {});
+        if (networks.length > 0) {
+            const preferred = networks.find((n) => n.includes('paas')) || networks[0];
+            onLog(`U zbulua rrjeti Docker i Caddy-t: ${preferred}`);
+            return preferred;
+        }
+    } catch (err) {
+        onLog(`⚠️ Nuk u lexua dot rrjeti i '${CADDY_CONTAINER}' (${err.message}), po provohet 'paas-net'.`);
+    }
+
+    return 'paas-net';
 }
 
 function resolveNodeVersion(buildDir, config) {
@@ -144,8 +173,8 @@ function runDockerBuild(imageTag, buildDir, onLog = () => {}) {
 
 async function buildAndRunContainer(buildDir, config, hostPort, onLog = () => {}) {
     const { general, networking, environment } = config;
-    const serviceName = general.name;
-    const imageTag = `minipaas/${serviceName}:latest`;
+    const containerName = normalizeServiceName(general.name);
+    const imageTag = `minipaas/${containerName}:latest`;
     const plan = COMPUTE_PLANS[general.computePlan] || COMPUTE_PLANS.standard;
 
     const dockerfilePath = generateDockerfile(buildDir, config, onLog);
@@ -155,7 +184,7 @@ async function buildAndRunContainer(buildDir, config, hostPort, onLog = () => {}
 
     onLog('Duke pastruar kontejnerin e vjetër (nëse ekziston)...');
     try {
-        const existing = docker.getContainer(serviceName);
+        const existing = docker.getContainer(containerName);
         await existing.stop().catch(() => {});
         await existing.remove({ force: true }).catch(() => {});
     } catch (_) {}
@@ -166,22 +195,34 @@ async function buildAndRunContainer(buildDir, config, hostPort, onLog = () => {}
     };
     const envArray = Object.entries(mergedEnv).map(([k, v]) => `${k}=${v}`);
     const internalPortStr = `${networking.internalPort}/tcp`;
+    const dockerNetwork = await resolveDockerNetwork(onLog);
 
-    onLog(`Duke krijuar kontejnerin '${serviceName}' (127.0.0.1:${hostPort} -> ${networking.internalPort})...`);
+    const hostConfig = {
+        PortBindings: {
+            [internalPortStr]: [{ HostIp: '127.0.0.1', HostPort: String(hostPort) }]
+        },
+        RestartPolicy: { Name: 'unless-stopped' },
+        Memory: plan.memoryBytes,
+        NanoCpus: plan.nanoCpus
+    };
+
+    if (dockerNetwork) {
+        hostConfig.NetworkMode = dockerNetwork;
+    }
+
+    onLog(
+        `Duke krijuar kontejnerin '${containerName}' ` +
+        `(127.0.0.1:${hostPort} -> ${networking.internalPort}` +
+        `${dockerNetwork ? `, network: ${dockerNetwork}` : ''})...`
+    );
+
     const container = await docker.createContainer({
         Image: imageTag,
-        name: serviceName,
+        name: containerName,
         Tty: true,
         Env: envArray,
         ExposedPorts: { [internalPortStr]: {} },
-        HostConfig: {
-            PortBindings: {
-                [internalPortStr]: [{ HostIp: '127.0.0.1', HostPort: String(hostPort) }]
-            },
-            RestartPolicy: { Name: 'unless-stopped' },
-            Memory: plan.memoryBytes,
-            NanoCpus: plan.nanoCpus
-        }
+        HostConfig: hostConfig
     });
 
     await container.start();
@@ -192,7 +233,7 @@ async function buildAndRunContainer(buildDir, config, hostPort, onLog = () => {}
 
 async function inspectContainerState(serviceName) {
     try {
-        const container = docker.getContainer(serviceName);
+        const container = docker.getContainer(normalizeServiceName(serviceName));
         const info = await container.inspect();
         return {
             exists: true,
@@ -207,18 +248,18 @@ async function inspectContainerState(serviceName) {
 }
 
 async function restartContainer(serviceName) {
-    const container = docker.getContainer(serviceName);
+    const container = docker.getContainer(normalizeServiceName(serviceName));
     await container.restart();
 }
 
 async function removeContainer(serviceName) {
-    const container = docker.getContainer(serviceName);
+    const container = docker.getContainer(normalizeServiceName(serviceName));
     await container.stop().catch(() => {});
     await container.remove({ force: true }).catch(() => {});
 }
 
 async function getContainerLogs(serviceName, tail = 150) {
-    const container = docker.getContainer(serviceName);
+    const container = docker.getContainer(normalizeServiceName(serviceName));
     const logsBuffer = await container.logs({
         stdout: true,
         stderr: true,
