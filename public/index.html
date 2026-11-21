@@ -3,29 +3,58 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Mini-PaaS — Service Configuration</title>
+    <title>Mini-PaaS — Service Control & Deployment</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <!-- Top Service Header (Stili Render) -->
+    <!-- Top Header -->
     <header class="top-bar">
         <div class="header-container">
             <div class="breadcrumb">
-                <span class="badge-type">WEB SERVICE</span>
-                <h1>New Deployment Configuration</h1>
+                <span class="badge-type">MINI-PAAS CONTROL</span>
+                <h1>Service Configuration & Runtime</h1>
             </div>
             <div class="header-meta">
-                <span class="meta-item">Node: <code>192.168.1.21 (HP-SFF)</code></span>
-                <span class="status-pill"><span class="dot"></span> Engine Ready</span>
+                <span class="meta-item" id="nodeMeta">Node: <code>192.168.1.21</code></span>
+                <span class="status-pill" id="engineStatusPill">
+                    <span class="dot"></span>
+                    <span id="engineStatusText">Checking Engine...</span>
+                </span>
             </div>
         </div>
     </header>
 
     <div class="page-wrapper">
-        <!-- Kolona Kryesore e Formularit -->
+        <!-- Kolona Kryesore -->
         <main class="settings-content">
-            <form id="paas-deploy-form">
+            <!-- Paneli i Shërbimeve & Log-eve Live -->
+            <section id="deployments" class="panel">
+                <div class="panel-header panel-header-flex">
+                    <div>
+                        <h2>Deployed Services</h2>
+                        <p class="panel-subtitle">Live container state, build output, and preview access</p>
+                    </div>
+                    <button type="button" id="refreshAllBtn" class="btn-secondary">Refresh</button>
+                </div>
 
+                <div id="servicesList" class="services-container">
+                    <p class="muted">Loading services...</p>
+                </div>
+
+                <div class="logs-section">
+                    <div class="logs-toolbar">
+                        <span id="activeLogsLabel" class="logs-title">Logs: —</span>
+                        <div class="log-tabs">
+                            <button type="button" id="tabBuildLogs" class="log-tab active">Build & Deploy Logs</button>
+                            <button type="button" id="tabContainerLogs" class="log-tab">Container Logs</button>
+                        </div>
+                    </div>
+                    <pre id="logsTerminal" class="terminal-box">Select a service or start a deployment to stream logs...</pre>
+                </div>
+            </section>
+
+            <!-- Forma e Deploy-it -->
+            <form id="paas-deploy-form">
                 <!-- 1. GENERAL -->
                 <section id="general" class="panel">
                     <div class="panel-header">
@@ -35,18 +64,21 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="serviceName">Name</label>
-                            <p>A unique name for your Web Service. Used to generate your local subdomain.</p>
+                            <p>Unique slug for your service (lowercase letters, numbers, and hyphens).</p>
                         </div>
                         <div class="setting-control">
-                            <input type="text" id="serviceName" name="serviceName" placeholder="p.sh. demo-bambo" required>
-                            <small class="hint">Reachable at: <code id="previewUrl">http://app-name.192.168.1.21.nip.io</code></small>
+                            <input type="text" id="serviceName" name="serviceName" placeholder="e.g. personal-cv" required>
+                            <small class="hint">
+                                Preview route: <code id="previewUrl">/preview/app-name/</code>
+                                &nbsp;|&nbsp; Subdomain target: <code id="subdomainUrl">http://app-name.192.168.1.21.nip.io</code>
+                            </small>
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="computePlan">Container Resource Limits</label>
-                            <p>Isolate CPU and RAM allocation per Docker container to protect host stability.</p>
+                            <p>CPU and RAM allocation per container to protect host stability.</p>
                         </div>
                         <div class="setting-control">
                             <select id="computePlan" name="computePlan">
@@ -67,12 +99,12 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="repoUrl">Source Repository</label>
-                            <p>The Git repository URL for your Web Service.</p>
+                            <p>Git repository URL (HTTPS or SSH) for your service.</p>
                         </div>
                         <div class="setting-control">
                             <div class="input-with-icon">
                                 <span class="icon">⌥</span>
-                                <input type="url" id="repoUrl" name="repoUrl" placeholder="https://github.com/hgjoni20/demo-bambo.git" required>
+                                <input type="text" id="repoUrl" name="repoUrl" placeholder="https://github.com/hgjoni20/personal-cv.git" required>
                             </div>
                         </div>
                     </div>
@@ -80,7 +112,7 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="branch">Branch</label>
-                            <p>The Git branch to build and deploy.</p>
+                            <p>Git branch to clone and build.</p>
                         </div>
                         <div class="setting-control">
                             <input type="text" id="branch" name="branch" value="main" required>
@@ -90,22 +122,22 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="rootDir">Root Directory <span class="tag-optional">Optional</span></label>
-                            <p>If set, commands run from this directory instead of the repository root (ideal for monorepos).</p>
+                            <p>Subdirectory inside the repository where build and start commands run.</p>
                         </div>
                         <div class="setting-control">
-                            <input type="text" id="rootDir" name="rootDir" placeholder="p.sh. backend">
+                            <input type="text" id="rootDir" name="rootDir" placeholder="e.g. backend">
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="buildCommand">Build Command</label>
-                            <p>Command executed inside the container image to install dependencies and build your app.</p>
+                            <label for="buildCommand">Build Command <span class="tag-optional">Optional</span></label>
+                            <p>Executed during image build (e.g. <code>npm install</code> or leave empty if no build step is needed).</p>
                         </div>
                         <div class="setting-control">
                             <div class="terminal-input">
                                 <span class="prompt-prefix" id="buildPrefix">./ $</span>
-                                <input type="text" id="buildCommand" name="buildCommand" value="npm install" required>
+                                <input type="text" id="buildCommand" name="buildCommand" value="npm install">
                             </div>
                         </div>
                     </div>
@@ -120,12 +152,12 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="preDeployCommand">Pre-Deploy Command <span class="tag-optional">Optional</span></label>
-                            <p>Runs before the start command. Useful for database migrations or static asset builds.</p>
+                            <p>Runs during build before the start command.</p>
                         </div>
                         <div class="setting-control">
                             <div class="terminal-input">
                                 <span class="prompt-prefix" id="preDeployPrefix">./ $</span>
-                                <input type="text" id="preDeployCommand" name="preDeployCommand" placeholder="npx prisma migrate deploy">
+                                <input type="text" id="preDeployCommand" name="preDeployCommand" placeholder="e.g. npx prisma migrate deploy">
                             </div>
                         </div>
                     </div>
@@ -133,7 +165,7 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="startCommand">Start Command</label>
-                            <p>The command used to start your application process on every deploy.</p>
+                            <p>Command used to start your application inside the container.</p>
                         </div>
                         <div class="setting-control">
                             <div class="terminal-input">
@@ -146,12 +178,12 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="autoDeploy">Auto-Deploy</label>
-                            <p>Automatically redeploy your service whenever you push changes to the selected branch.</p>
+                            <p>Deployment trigger mode for this service configuration.</p>
                         </div>
                         <div class="setting-control">
                             <select id="autoDeploy" name="autoDeploy">
-                                <option value="on_commit" selected>On Commit</option>
-                                <option value="manual">Manual Only</option>
+                                <option value="manual" selected>Manual Only</option>
+                                <option value="on_commit">On Commit</option>
                             </select>
                         </div>
                     </div>
@@ -164,12 +196,12 @@
                     </div>
                     <div class="setting-row single-col">
                         <div class="setting-info">
-                            <p>Set environment-specific secrets and variables injected into your container at runtime (<code>.env</code>).</p>
+                            <p>Variables injected into the container at runtime (<code>PORT</code> is also set automatically from Internal Port).</p>
                         </div>
                         <div id="env-list" class="env-list">
                             <div class="env-row">
-                                <input type="text" placeholder="KEY (p.sh. PORT)" class="env-key" value="PORT">
-                                <input type="text" placeholder="VALUE" class="env-val" value="3000">
+                                <input type="text" placeholder="KEY (e.g. NODE_ENV)" class="env-key" value="NODE_ENV">
+                                <input type="text" placeholder="VALUE" class="env-val" value="production">
                                 <button type="button" class="btn-icon-remove" title="Remove">✕</button>
                             </div>
                         </div>
@@ -186,27 +218,27 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="internalPort">Internal Container Port</label>
-                            <p>The port your HTTP server listens on inside the container (bound strictly to <code>127.0.0.1</code>).</p>
+                            <p>Port your app listens on inside the container (mapped to <code>127.0.0.1</code> on the host).</p>
                         </div>
                         <div class="setting-control">
-                            <input type="number" id="internalPort" name="internalPort" value="3000" min="1024" max="65535" required>
+                            <input type="number" id="internalPort" name="internalPort" value="3000" min="80" max="65535" required>
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="customDomain">Custom Domain <span class="tag-optional">Optional</span></label>
-                            <p>Point a custom domain managed by Caddy Reverse Proxy to this service.</p>
+                            <p>Optional custom domain when Caddy reverse proxy is enabled on the host.</p>
                         </div>
                         <div class="setting-control">
-                            <input type="text" id="customDomain" name="customDomain" placeholder="p.sh. app.domain-yt.com">
+                            <input type="text" id="customDomain" name="customDomain" placeholder="e.g. cv.domain-yt.com">
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
                             <label>Default Subdomain</label>
-                            <p>Keep your service reachable via wildcard local DNS routing.</p>
+                            <p>Enable nip.io subdomain routing when Caddy is active.</p>
                         </div>
                         <div class="setting-control toggle-wrapper">
                             <label class="switch">
@@ -227,17 +259,17 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="healthCheckPath">Health Check Path <span class="tag-optional">Optional</span></label>
-                            <p>HTTP endpoint path monitored periodically to verify your container is healthy.</p>
+                            <p>Optional endpoint path for health checks.</p>
                         </div>
                         <div class="setting-control">
-                            <input type="text" id="healthCheckPath" name="healthCheckPath" placeholder="p.sh. /health ose /api/status">
+                            <input type="text" id="healthCheckPath" name="healthCheckPath" placeholder="e.g. /health">
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
                             <label>Maintenance Mode</label>
-                            <p>Temporarily disable public access. Caddy serves a static maintenance page for incoming traffic.</p>
+                            <p>Mark service as under maintenance instead of live traffic.</p>
                         </div>
                         <div class="setting-control toggle-wrapper">
                             <label class="switch">
@@ -249,27 +281,21 @@
                     </div>
                 </section>
 
+                <div id="deployFeedback" class="feedback-banner hidden"></div>
+
                 <!-- Submit Action Bar -->
                 <div class="form-actions-bar">
                     <button type="reset" class="btn-secondary">Reset Form</button>
-                    <button type="submit" class="btn-primary">Create & Deploy Web Service</button>
+                    <button type="submit" id="submitDeployBtn" class="btn-primary">Create & Deploy Web Service</button>
                 </div>
-
             </form>
-
-            <!-- Seksioni i Output-it / Preview të Payload-it (për testim në Frontend) -->
-            <section id="payload-preview-box" class="panel hidden">
-                <div class="panel-header">
-                    <h2>Generated Deployment Payload (Ready for Backend API)</h2>
-                </div>
-                <pre id="payload-json"></pre>
-            </section>
         </main>
 
-        <!-- Menuja Anësore (Right Sidebar Navigation si te Render) -->
+        <!-- Right Sidebar Navigation -->
         <aside class="right-nav">
             <nav id="section-nav">
-                <a href="#general" class="nav-link active">General</a>
+                <a href="#deployments" class="nav-link active">Services & Logs</a>
+                <a href="#general" class="nav-link">General</a>
                 <a href="#build" class="nav-link">Build</a>
                 <a href="#deploy" class="nav-link">Deploy</a>
                 <a href="#environment" class="nav-link">Environment</a>
