@@ -14,7 +14,11 @@
                 <h1 id="headerTitle">Deployment Workspace</h1>
             </div>
             <div class="header-meta">
-                <span class="status-pill" id="engineStatusPill">
+                <div id="userAccountBar" class="user-account-bar hidden">
+                    <span id="userEmailLabel" class="user-email-badge"></span>
+                    <button type="button" id="logoutBtn" class="btn-secondary">Sign Out</button>
+                </div>
+                <span class="status-pill hidden" id="engineStatusPill">
                     <span class="dot"></span>
                     <span id="engineStatusText">Checking Engine...</span>
                 </span>
@@ -22,8 +26,80 @@
         </div>
     </header>
 
+
+<!-- VIEW 0: AUTHENTICATION GATE -->
+    <!-- VIEW 0: AUTHENTICATION GATE -->
+    <div id="authView" class="auth-wrapper hidden">
+        <section class="panel">
+            <div class="panel-header">
+                <h2>Access Workspace</h2>
+                <p class="panel-subtitle">Sign in or create an account to manage your deployments</p>
+            </div>
+
+            <div class="auth-tabs" id="authTabs">
+                <button type="button" id="tabSignIn" class="auth-tab active">Sign In</button>
+                <button type="button" id="tabRegister" class="auth-tab">Create Account</button>
+            </div>
+
+            <form id="authForm" class="auth-form" novalidate>
+                <div class="auth-field">
+                    <label for="authEmail">Email Address</label>
+                    <input type="email" id="authEmail" placeholder="you@example.com" autocomplete="email" maxlength="254" required>
+                    <span class="auth-field-error" id="err-authEmail"></span>
+                </div>
+
+                <div class="auth-field">
+                    <label for="authPassword">Password</label>
+                    <div class="password-input-wrap" id="wrap-authPassword">
+                        <input type="password" id="authPassword" placeholder="Minimum 8 characters" autocomplete="current-password" minlength="8" maxlength="128" required>
+                        <button type="button" class="btn-toggle-secret" data-target-password="authPassword" aria-label="Show password">Show</button>
+                    </div>
+                    <span class="auth-field-error" id="err-authPassword"></span>
+                </div>
+
+                <div class="auth-field hidden" id="confirmPasswordGroup">
+                    <label for="authPasswordConfirm">Confirm Password</label>
+                    <div class="password-input-wrap" id="wrap-authPasswordConfirm">
+                        <input type="password" id="authPasswordConfirm" placeholder="Repeat your password" autocomplete="new-password" minlength="8" maxlength="128">
+                        <button type="button" class="btn-toggle-secret" data-target-password="authPasswordConfirm" aria-label="Show password">Show</button>
+                    </div>
+                    <span class="auth-field-error" id="err-authPasswordConfirm"></span>
+                </div>
+
+                <div id="authFeedback" class="feedback-banner err hidden"></div>
+
+                <button type="submit" id="authSubmitBtn" class="btn-primary auth-submit">Sign In</button>
+            </form>
+
+            <!-- 6-Digit Email OTP Step -->
+            <div id="otpBox" class="otp-box hidden">
+                <div class="auth-field">
+                    <label>Verifying Email</label>
+                    <div id="otpEmailDisplay" class="otp-target-email"></div>
+                </div>
+
+                <form id="otpForm" class="auth-field" style="gap:0.85rem;" novalidate>
+                    <div class="auth-field">
+                        <label for="otpCodeInput">6-Digit Verification Code</label>
+                        <input type="text" id="otpCodeInput" class="otp-code-input" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autocomplete="one-time-code" required>
+                        <span class="auth-field-error" id="err-otpCode"></span>
+                    </div>
+
+                    <div id="otpFeedback" class="feedback-banner err hidden"></div>
+
+                    <button type="submit" id="otpVerifyBtn" class="btn-primary auth-submit">Verify & Continue</button>
+                </form>
+
+                <div class="otp-actions-row">
+                    <button type="button" id="resendOtpBtn" class="btn-secondary">Resend Code</button>
+                    <button type="button" id="backToLoginBtn" class="btn-secondary">← Back to Sign In</button>
+                </div>
+            </div>
+        </section>
+    </div>
+    
     <!-- VIEW 1: WORKSPACE & DEPLOYMENT FORM -->
-    <div id="workspaceView" class="page-wrapper">
+    <div id="workspaceView" class="page-wrapper hidden">
         <main class="settings-content">
             <!-- Deployed Projects Buttons -->
             <section id="projects" class="panel">
