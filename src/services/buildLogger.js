@@ -1,0 +1,114 @@
+const { appendBuildLog } = require('./dbService');
+
+function sanitizeSecrets(text) {
+    return String(text || '')
+        .replace(/(https?:\/\/)([^@\s/]+)@/gi, '$1***@')
+        .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1***');
+}
+
+function createBuildLogger(serviceName) {
+    return {
+        step(stage, message) {
+            const clean = `[${stage}] ${sanitizeSecrets(message)}`;
+            console.log(`[DEPLOY:${serviceName}] ${clean}`);
+            appendBuildLog(serviceName, clean);
+        },
+
+        internal(rawLine) {
+            if (!rawLine) return;
+            console.log(`[DEPLOY:${serviceName}:RAW] ${sanitizeSecrets(rawLine)}`);
+        },
+
+        fail(stage, publicMessage, internalDetail = '') {
+            if (internalDetail) {
+                console.error(`[DEPLOY:${serviceName}:ERR:${stage}] ${sanitizeSecrets(internalDetail)}`);
+            }
+            const clean = `[FAILED] Stage [${stage}]: ${publicMessage}`;
+            appendBuildLog(serviceName, clean);
+            return clean;
+        }
+    };
+}
+
+function classifyError(stage, rawErrorText) {
+    const text = String(rawErrorText || '');
+
+    if (stage === 'INIT') {
+        if (/docker\.sock|ECONNREFUSED|ENOENT/i.test(text)) {
+            return 'Docker Engine is unreachable. Verify the Docker daemon is running.';
+        }
+        return 'Platform initialization failed.';
+    }
+
+    if (stage === 'CLONE') {
+        if (/timed out|ETIMEDOUT/i.test(text)) {
+            return 'Git clone timed out. Verify repository accessibility and size.';
+        }
+        if (/Repository not found|does not appear to be a git repository/i.test(text)) {
+            return 'Repository not found or inaccessible. Verify the Git URL and repository visibility.';
+        }
+        if (/Remote branch .* not found|couldn't find remote ref/i.test(text)) {
+            return 'The specified Git branch was not found in the remote repository.';
+        }
+        if (/Authentication failed|could not read Username|terminal prompts disabled/i.test(text)) {
+            return 'Git authentication failed. Private repositories require valid credentials.';
+        }
+        if (/Could not resolve host|Failed to connect/i.test(text)) {
+            return 'Network error while reaching the Git host.';
+        }
+        return 'Failed to clone repository. Verify the Git URL and branch name.';
+    }
+
+    if (stage === 'BUILD') {
+        if (/timed out|ETIMEDOUT/i.test(text)) {
+            return 'Docker image build timed out.';
+        }
+        if (/npm ERR!|npm error|ERESOLVE|ENOENT.*package\.json/i.test(text)) {
+            return 'Dependency installation failed. Verify package.json, lockfile, and build command.';
+        }
+        if (/pull access denied|manifest unknown|not found.*from/i.test(text)) {
+            return 'Base Docker image could not be pulled. Verify your Node.js version or Dockerfile.';
+        }
+        if (/COPY failed|not found in build context/i.test(text)) {
+            return 'Build context error: a required file or root directory was not found.';
+        }
+        if (/killed|exit code 137|JavaScript heap out of memory/i.test(text)) {
+            return 'Build ran out of memory. Optimize your build command or increase the compute plan.';
+        }
+        return 'Docker image build failed. Verify your Dockerfile and build command.';
+    }
+
+    if (stage === 'DEPLOY') {
+        if (/unmanaged host container/i.test(text)) {
+            return 'Container name conflicts with an existing unmanaged container on the host.';
+        }
+        if (/port is already allocated|address already in use/i.test(text)) {
+            return 'Host port conflict detected while starting the container.';
+        }
+        if (/No such network/i.test(text)) {
+            return 'Configured Docker network is unavailable.';
+        }
+        return 'Failed to create or start the application container.';
+    }
+
+    if (stage === 'ROUTE') {
+        return 'Failed to apply reverse proxy routing rules. Verify domain and Caddy configuration.';
+    }
+
+    if (stage === 'HEALTH') {
+        if (/Cannot find module|MODULE_NOT_FOUND/i.test(text)) {
+            return 'Application crashed on startup: missing module or dependency.';
+        }
+        if (/EADDRINUSE/i.test(text)) {
+            return 'Application crashed on startup: internal port is already in use.';
+        }
+        if (/SyntaxError|ReferenceError|TypeError/i.test(text)) {
+            return 'Application crashed on startup due to a runtime JavaScript error.';
+        }
+        return 'Container exited immediately after startup. Verify your start command and ensure the app listens on 0.0.0.0.';
+    }
+
+    return 'An unexpected error occurred during deployment.';
+}
+
+module.exports = { createBuildLogger, classifyError, sanitizeSecrets };

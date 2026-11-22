@@ -46,8 +46,7 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_projects_host_port ON projects(host_port);
 `);
 
-// Migrim i sigurt për databaza ekzistuese
-const existingCols = db.prepare('PRAGMA table_info(projects)').all().map(c => c.name);
+const existingCols = db.prepare('PRAGMA table_info(projects)').all().map((c) => c.name);
 if (!existingCols.includes('build_logs')) {
     db.exec("ALTER TABLE projects ADD COLUMN build_logs TEXT DEFAULT ''");
 }
@@ -55,56 +54,62 @@ if (!existingCols.includes('last_error')) {
     db.exec('ALTER TABLE projects ADD COLUMN last_error TEXT');
 }
 
+// Placeholder locked user row to satisfy FK until authentication module is implemented
 db.prepare(`
     INSERT OR IGNORE INTO users (id, email, hash)
-    VALUES (1, 'admin@minipaas.local', '$2b$10$defaultAdminHashPlaceholder')
+    VALUES (1, 'admin@minipaas.local', '!LOCKED_UNTIL_AUTH_ENABLED')
 `).run();
 
-function allocateHostPort(serviceName) {
+const upsertStmt = db.prepare(`
+    INSERT INTO projects (
+        id, user_id, name, repo_url, branch, dockerfile_path,
+        env_json, container_port, host_port, url, compute_plan,
+        maintenance_mode, container_id, status, config_json,
+        build_logs, last_error, updated_at
+    ) VALUES (
+        @id, @user_id, @name, @repo_url, @branch, @dockerfile_path,
+        @env_json, @container_port, @host_port, @url, @compute_plan,
+        @maintenance_mode, @container_id, @status, @config_json,
+        @build_logs, @last_error, @updated_at
+    )
+    ON CONFLICT(name) DO UPDATE SET
+        repo_url = excluded.repo_url,
+        branch = excluded.branch,
+        dockerfile_path = excluded.dockerfile_path,
+        env_json = excluded.env_json,
+        container_port = excluded.container_port,
+        url = excluded.url,
+        compute_plan = excluded.compute_plan,
+        maintenance_mode = excluded.maintenance_mode,
+        container_id = excluded.container_id,
+        status = excluded.status,
+        config_json = excluded.config_json,
+        build_logs = excluded.build_logs,
+        last_error = excluded.last_error,
+        updated_at = excluded.updated_at
+`);
+
+const prepareDeploymentAtomic = db.transaction((serviceName, buildRecordFn) => {
     const existing = db.prepare('SELECT host_port FROM projects WHERE name = ?').get(serviceName);
-    if (existing) return existing.host_port;
+    let hostPort;
 
-    const usedPorts = new Set(
-        db.prepare('SELECT host_port FROM projects').all().map(r => r.host_port)
-    );
-    let port = 10000;
-    while (usedPorts.has(port)) {
-        port++;
+    if (existing) {
+        hostPort = existing.host_port;
+    } else {
+        const usedPorts = new Set(
+            db.prepare('SELECT host_port FROM projects').all().map((r) => r.host_port)
+        );
+        hostPort = 10000;
+        while (usedPorts.has(hostPort)) {
+            hostPort++;
+        }
     }
-    return port;
-}
 
-function upsertProject(projectData) {
-    const stmt = db.prepare(`
-        INSERT INTO projects (
-            id, user_id, name, repo_url, branch, dockerfile_path,
-            env_json, container_port, host_port, url, compute_plan,
-            maintenance_mode, container_id, status, config_json,
-            build_logs, last_error, updated_at
-        ) VALUES (
-            @id, @user_id, @name, @repo_url, @branch, @dockerfile_path,
-            @env_json, @container_port, @host_port, @url, @compute_plan,
-            @maintenance_mode, @container_id, @status, @config_json,
-            @build_logs, @last_error, @updated_at
-        )
-        ON CONFLICT(name) DO UPDATE SET
-            repo_url = excluded.repo_url,
-            branch = excluded.branch,
-            dockerfile_path = excluded.dockerfile_path,
-            env_json = excluded.env_json,
-            container_port = excluded.container_port,
-            url = excluded.url,
-            compute_plan = excluded.compute_plan,
-            maintenance_mode = excluded.maintenance_mode,
-            container_id = excluded.container_id,
-            status = excluded.status,
-            config_json = excluded.config_json,
-            build_logs = excluded.build_logs,
-            last_error = excluded.last_error,
-            updated_at = excluded.updated_at
-    `);
-    stmt.run(projectData);
-}
+    const dbRecord = buildRecordFn(hostPort);
+    upsertStmt.run(dbRecord);
+
+    return { hostPort, dbRecord, existed: Boolean(existing) };
+});
 
 function appendBuildLog(name, line) {
     const timestamp = new Date().toISOString().split('T')[1].slice(0, 8);
@@ -128,20 +133,40 @@ function updateProjectDeployResult(name, { status, containerId = null, dockerfil
     `).run(status, containerId, dockerfilePath, lastError, new Date().toISOString(), name);
 }
 
+function maskConfigSecrets(config) {
+    if (!config || typeof config !== 'object') return {};
+    const cloned = { ...config };
+    if (cloned.environment && typeof cloned.environment === 'object') {
+        const masked = {};
+        for (const key of Object.keys(cloned.environment)) {
+            masked[key] = '••••••••';
+        }
+        cloned.environment = masked;
+    }
+    return cloned;
+}
+
 function getAllProjects() {
     const rows = db.prepare('SELECT * FROM projects ORDER BY updated_at DESC').all();
-    return rows.map(row => ({
-        id: row.id,
-        containerId: row.container_id,
-        updatedAt: row.updated_at,
-        status: row.status,
-        url: row.url,
-        previewUrl: `/preview/${row.name}/`,
-        hostPort: row.host_port,
-        dockerfilePath: row.dockerfile_path,
-        lastError: row.last_error,
-        ...JSON.parse(row.config_json)
-    }));
+    return rows.map((row) => {
+        let parsedConfig = {};
+        try {
+            parsedConfig = maskConfigSecrets(JSON.parse(row.config_json));
+        } catch (_) {}
+
+        return {
+            id: row.id,
+            containerId: row.container_id,
+            updatedAt: row.updated_at,
+            status: row.status,
+            url: row.url,
+            previewUrl: `/preview/${row.name}/`,
+            hostPort: row.host_port,
+            dockerfilePath: row.dockerfile_path,
+            lastError: row.last_error,
+            ...parsedConfig
+        };
+    });
 }
 
 function getProjectByName(name) {
@@ -164,8 +189,7 @@ function deleteProjectByName(name) {
 
 module.exports = {
     db,
-    allocateHostPort,
-    upsertProject,
+    prepareDeploymentAtomic,
     appendBuildLog,
     updateProjectDeployResult,
     getAllProjects,

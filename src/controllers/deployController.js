@@ -1,7 +1,6 @@
 const fs = require('fs');
 const http = require('http');
-const path = require('path');
-const { cloneRepository, BUILDS_ROOT } = require('../services/gitService');
+const { cloneRepository, resolveSafeBuildDir } = require('../services/gitService');
 const {
     checkDockerHealth,
     buildAndRunContainer,
@@ -20,9 +19,7 @@ const {
     USE_HTTPS
 } = require('../services/caddyService');
 const {
-    allocateHostPort,
-    upsertProject,
-    appendBuildLog,
+    prepareDeploymentAtomic,
     updateProjectDeployResult,
     getAllProjects,
     getProjectByName,
@@ -30,6 +27,10 @@ const {
     deleteProjectByName
 } = require('../services/dbService');
 const { verifyAllContainers } = require('../services/healthService');
+const { createBuildLogger, classifyError } = require('../services/buildLogger');
+const { SERVICE_NAME_REGEX } = require('../middlewares/validateService');
+
+const activeDeploys = new Set();
 
 function buildPrimaryServiceUrl(serviceName, networking = {}) {
     const safeName = normalizeServiceName(serviceName);
@@ -40,7 +41,8 @@ function buildPrimaryServiceUrl(serviceName, networking = {}) {
 
     if (networking.customDomain && String(networking.customDomain).trim()) {
         const custom = String(networking.customDomain).trim();
-        return /^https?:\/\//i.test(custom) ? custom : `http://${custom}`;
+        const protocol = USE_HTTPS ? 'https' : 'http';
+        return `${protocol}://${custom}`;
     }
 
     if (networking.enableSubdomain !== false) {
@@ -55,7 +57,7 @@ async function systemStatus(req, res) {
     const docker = await checkDockerHealth();
     res.json({
         success: true,
-        docker,
+        docker: { ok: docker.ok, version: docker.version || null },
         caddyEnabled: CADDY_ENABLED,
         caddyInDocker: CADDY_IN_DOCKER,
         baseDomain: BASE_DOMAIN
@@ -70,38 +72,54 @@ async function listServices(req, res, next) {
     }
 }
 
-async function runDeployPipeline(serviceName, config, hostPort) {
-    const log = (msg) => {
-        console.log(`[DEPLOY:${serviceName}] ${msg}`);
-        appendBuildLog(serviceName, msg);
-    };
+async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
+    const logger = createBuildLogger(serviceName);
+    let currentStage = 'INIT';
 
     try {
-        log('=== NISJA E DEPLOYMENT-IT ===');
+        logger.step('INIT', `Deployment started for service "${serviceName}".`);
 
-        // 1. Verifiko Docker Engine
         const dockerHealth = await checkDockerHealth();
         if (!dockerHealth.ok) {
             throw new Error(dockerHealth.error);
         }
-        log(`Docker Engine aktiv (v${dockerHealth.version}).`);
+        logger.step('INIT', 'Docker Engine is online.');
 
-        // 2. Klono kodin nga Git
-        log(`[1/4] Duke klonuar ${config.build.repoUrl} (${config.build.branch || 'main'})...`);
-        const buildDir = await cloneRepository(serviceName, config.build.repoUrl, config.build.branch, log);
+        currentStage = 'CLONE';
+        const branch = config.build.branch || 'main';
+        logger.step('CLONE', `Cloning repository (branch: ${branch})...`);
+        const buildDir = await cloneRepository(
+            serviceName,
+            config.build.repoUrl,
+            branch,
+            (raw) => logger.internal(raw)
+        );
+        logger.step('CLONE', 'Repository cloned successfully.');
 
-        // 3. Ndërto dhe nis kontejnerin
-        log('[2/4] Duke ndërtuar imazhin Docker dhe nisur kontejnerin...');
-        const { containerId, dockerfilePath } = await buildAndRunContainer(buildDir, config, hostPort, log);
+        currentStage = 'BUILD';
+        const { containerId, dockerfilePath } = await buildAndRunContainer(
+            buildDir,
+            config,
+            hostPort,
+            {
+                allowReplaceUnmanaged: existedBefore,
+                onStep: (stage, message) => {
+                    currentStage = stage;
+                    logger.step(stage, message);
+                },
+                onRaw: (raw) => logger.internal(raw)
+            }
+        );
 
-        // 4. Konfiguro Caddy (nëse është aktiv)
-        log('[3/4] Duke konfiguruar routing-un...');
-        const caddyResult = applyCaddyRoute(config, hostPort, log);
+        currentStage = 'ROUTE';
+        logger.step('ROUTE', 'Configuring reverse proxy routing...');
+        const caddyResult = await applyCaddyRoute(config, hostPort, (raw) => logger.internal(raw));
         const liveUrl = caddyResult?.domains?.[0] || buildPrimaryServiceUrl(serviceName, config.networking);
+        logger.step('ROUTE', `Routing active at ${liveUrl}.`);
 
-        // 5. Verifikim i shpejtë pas nisjes (kap crash-et e menjëhershme si MODULE_NOT_FOUND)
-        log('[4/4] Duke verifikuar gjendjen e kontejnerit...');
-        await new Promise(r => setTimeout(r, 2000));
+        currentStage = 'HEALTH';
+        logger.step('HEALTH', 'Running startup health check...');
+        await new Promise((r) => setTimeout(r, 2000));
         const state = await inspectContainerState(serviceName);
 
         if (!state.running) {
@@ -109,10 +127,11 @@ async function runDeployPipeline(serviceName, config, hostPort) {
             try {
                 crashLogs = await getContainerLogs(serviceName, 40);
             } catch (_) {}
-            log(`GABIM: Kontejneri u ndal menjëherë (exit code: ${state.exitCode}).`);
-            if (crashLogs) log(`--- Log-et e kontejnerit ---\n${crashLogs}`);
-            throw new Error(`Aplikacioni u rrëzua gjatë nisjes (exit code ${state.exitCode}). Shiko log-et.`);
+            const err = new Error(`Container exited with code ${state.exitCode}`);
+            err.rawOutput = crashLogs;
+            throw err;
         }
+        logger.step('HEALTH', 'Startup health check passed.');
 
         const finalStatus = config.operations?.maintenanceMode ? 'maintenance' : 'live';
         updateProjectDeployResult(serviceName, {
@@ -122,13 +141,18 @@ async function runDeployPipeline(serviceName, config, hostPort) {
             lastError: null
         });
 
-        log(`=== DEPLOY U KRYE ME SUKSES! Aplikacioni është LIVE në ${liveUrl} (127.0.0.1:${hostPort}) ===`);
+        logger.step('DONE', `Deployment completed successfully. Service is ${finalStatus.toUpperCase()}.`);
     } catch (err) {
-        log(`❌ DËSHTIM: ${err.message}`);
+        const rawDetail = err.rawOutput || err.message;
+        const publicReason = classifyError(currentStage, rawDetail);
+        logger.fail(currentStage, publicReason, rawDetail);
+
         updateProjectDeployResult(serviceName, {
             status: 'failed',
-            lastError: err.message
+            lastError: `[${currentStage}] ${publicReason}`
         });
+    } finally {
+        activeDeploys.delete(serviceName);
     }
 }
 
@@ -136,12 +160,20 @@ async function createOrDeployService(req, res, next) {
     const config = req.body;
     const serviceName = config.general.name;
 
+    if (activeDeploys.has(serviceName)) {
+        return res.status(409).json({
+            success: false,
+            error: `A deployment is already in progress for "${serviceName}".`
+        });
+    }
+
+    activeDeploys.add(serviceName);
+
     try {
-        const hostPort = allocateHostPort(serviceName);
         const url = buildPrimaryServiceUrl(serviceName, config.networking);
         const now = new Date().toISOString();
 
-        const dbRecord = {
+        const { hostPort, dbRecord, existed } = prepareDeploymentAtomic(serviceName, (allocatedPort) => ({
             id: `srv-${Date.now().toString(36)}`,
             user_id: 1,
             name: serviceName,
@@ -150,7 +182,7 @@ async function createOrDeployService(req, res, next) {
             dockerfile_path: '',
             env_json: JSON.stringify(config.environment || {}),
             container_port: Number(config.networking.internalPort),
-            host_port: hostPort,
+            host_port: allocatedPort,
             url,
             compute_plan: config.general.computePlan || 'standard',
             maintenance_mode: config.operations?.maintenanceMode ? 1 : 0,
@@ -160,27 +192,24 @@ async function createOrDeployService(req, res, next) {
             build_logs: '',
             last_error: null,
             updated_at: now
-        };
+        }));
 
-        upsertProject(dbRecord);
-
-        // Nis build-in në sfond pa bllokuar kërkesën HTTP
-        setImmediate(() => runDeployPipeline(serviceName, config, hostPort));
+        setImmediate(() => runDeployPipeline(serviceName, config, hostPort, existed));
 
         res.status(202).json({
             success: true,
-            message: `Deployment për '${serviceName}' nisi. Ndiq log-et live në panel.`,
+            message: `Deployment started for "${serviceName}".`,
             service: {
                 id: dbRecord.id,
                 status: 'building',
                 url,
                 previewUrl: `/preview/${serviceName}/`,
                 hostPort,
-                updatedAt: now,
-                ...config
+                updatedAt: now
             }
         });
     } catch (err) {
+        activeDeploys.delete(serviceName);
         next(err);
     }
 }
@@ -188,9 +217,13 @@ async function createOrDeployService(req, res, next) {
 async function restartService(req, res, next) {
     const { name } = req.params;
     try {
+        const project = getProjectByName(name);
+        if (!project) {
+            return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
+        }
         await restartContainer(name);
         updateProjectStatus(name, 'live');
-        res.json({ success: true, message: `Shërbimi '${name}' u rinis.` });
+        res.json({ success: true, message: `Service "${name}" restarted.` });
     } catch (err) {
         next(err);
     }
@@ -199,16 +232,26 @@ async function restartService(req, res, next) {
 async function deleteService(req, res, next) {
     const { name } = req.params;
     try {
-        await removeContainer(name);
-        removeCaddyRoute(name);
-        deleteProjectByName(name);
-
-        const buildDir = path.join(BUILDS_ROOT, name);
-        if (fs.existsSync(buildDir)) {
-            fs.rmSync(buildDir, { recursive: true, force: true });
+        if (activeDeploys.has(name)) {
+            return res.status(409).json({
+                success: false,
+                error: `Cannot delete "${name}" while a deployment is in progress.`
+            });
         }
 
-        res.json({ success: true, message: `Shërbimi '${name}' u fshi plotësisht.` });
+        const project = getProjectByName(name);
+        if (!project) {
+            return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
+        }
+
+        await removeContainer(name);
+        await removeCaddyRoute(name);
+        deleteProjectByName(name);
+
+        const buildDir = resolveSafeBuildDir(name);
+        await fs.promises.rm(buildDir, { recursive: true, force: true });
+
+        res.json({ success: true, message: `Service "${name}" deleted successfully.` });
     } catch (err) {
         next(err);
     }
@@ -219,7 +262,7 @@ async function fetchBuildLogs(req, res, next) {
     try {
         const project = getProjectByName(name);
         if (!project) {
-            return res.status(404).json({ success: false, error: `Shërbimi '${name}' nuk u gjet.` });
+            return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
         }
         res.json({
             success: true,
@@ -235,12 +278,16 @@ async function fetchBuildLogs(req, res, next) {
 async function fetchLogs(req, res, next) {
     const { name } = req.params;
     try {
+        const project = getProjectByName(name);
+        if (!project) {
+            return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
+        }
         const logs = await getContainerLogs(name, req.query.tail || 150);
         res.json({ success: true, logs });
-    } catch (err) {
+    } catch (_) {
         res.json({
             success: true,
-            logs: `(Kontejneri '${name}' nuk ka log-e aktive: ${err.message})`
+            logs: `No active container logs available for "${name}".`
         });
     }
 }
@@ -256,13 +303,16 @@ async function checkContainersEndpoint(req, res, next) {
 
 function proxyToService(req, res) {
     const { name } = req.params;
-    const project = getProjectByName(name);
 
-    if (!project) {
-        return res.status(404).send(`<h1>404 - Shërbimi '${name}' nuk ekziston</h1>`);
+    if (typeof name !== 'string' || !SERVICE_NAME_REGEX.test(name)) {
+        return res.status(400).type('text/plain').send('400 Bad Request: Invalid service name.');
     }
 
-    // Siguro trailing slash që skedarët relativë (CSS/JS) të zgjidhen saktë
+    const project = getProjectByName(name);
+    if (!project) {
+        return res.status(404).type('text/plain').send('404 Not Found: Service does not exist.');
+    }
+
     if (req.originalUrl === `/preview/${name}`) {
         return res.redirect(301, `/preview/${name}/`);
     }
@@ -277,6 +327,7 @@ function proxyToService(req, res) {
             port: targetPort,
             path: req.url || '/',
             method: req.method,
+            timeout: 30000,
             headers: {
                 ...req.headers,
                 host: req.headers.host || `${targetHost}:${targetPort}`
@@ -288,17 +339,22 @@ function proxyToService(req, res) {
         }
     );
 
-    proxyReq.on('error', (err) => {
+    proxyReq.on('timeout', () => {
+        proxyReq.destroy();
         if (!res.headersSent) {
-            res.status(502).send(`
-                <h2>502 Bad Gateway — '${name}' nuk po përgjigjet në ${targetHost}:${targetPort}</h2>
-                <p>Statusi aktual: <b>${project.status}</b></p>
-                <p>Gabimi: <code>${err.message}</code></p>
-                <p>Kontrollo nëse aplikacioni dëgjon realisht në portën <code>${project.container_port}</code> (0.0.0.0).</p>
-            `);
+            res.status(504).type('text/plain').send('504 Gateway Timeout: Upstream service did not respond in time.');
         }
     });
 
+    proxyReq.on('error', () => {
+        if (!res.headersSent) {
+            res.status(502).type('text/plain').send(
+                `502 Bad Gateway: Service "${project.name}" is currently unavailable (status: ${project.status}).`
+            );
+        }
+    });
+
+    req.on('aborted', () => proxyReq.destroy());
     req.pipe(proxyReq, { end: true });
 }
 

@@ -9,18 +9,43 @@ const { startContainerMonitor } = require('./src/services/healthService');
 const app = express();
 const PORT = process.env.PORT || 4000;
 
-app.use(cors());
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
 
-// Reverse proxy i brendshëm për testimin e aplikacioneve në Codespaces / localhost
+// Internal preview proxy (mounted before panel security headers/CORS)
 app.use('/preview/:name', proxyToService);
 
-app.use(express.json({ limit: '1mb' }));
+// Security headers for control panel UI & API
+app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+});
+
+const allowedOrigins = (process.env.ALLOWED_ORIGIN || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+app.use(cors({
+    origin(origin, callback) {
+        // Allow same-origin / non-browser clients (no Origin header)
+        if (!origin) return callback(null, true);
+        if (allowedOrigins.length > 0 && allowedOrigins.includes(origin)) {
+            return callback(null, true);
+        }
+        return callback(null, false);
+    }
+}));
+
+app.use(express.json({ limit: '512kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/api', deployRoutes);
 
 app.use(errorHandler);
 
 app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🚀 Mini-PaaS Engine aktiv në http://0.0.0.0:${PORT}`);
+    console.log(`Mini-PaaS Engine listening on http://0.0.0.0:${PORT}`);
     startContainerMonitor(30000);
 });
