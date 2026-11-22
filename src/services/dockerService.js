@@ -9,6 +9,8 @@ const {
 } = require('./caddyService');
 
 const docker = new Docker({ socketPath: '/var/run/docker.sock' });
+const DOCKER_BUILD_TIMEOUT_MS = Number(process.env.DOCKER_BUILD_TIMEOUT_MS || 5 * 60 * 1000);
+const MAX_CONTAINER_LOG_BYTES = 256 * 1024;
 
 const COMPUTE_PLANS = {
     micro: { memoryBytes: 256 * 1024 * 1024, nanoCpus: 500000000 },
@@ -23,12 +25,12 @@ async function checkDockerHealth() {
     } catch (err) {
         return {
             ok: false,
-            error: `Docker Engine nuk u arrit (/var/run/docker.sock): ${err.message}`
+            error: `Docker Engine is unreachable (/var/run/docker.sock): ${err.message}`
         };
     }
 }
 
-async function resolveDockerNetwork(onLog = () => {}) {
+async function resolveDockerNetwork(onRaw = () => {}) {
     if (process.env.DOCKER_NETWORK && process.env.DOCKER_NETWORK.trim()) {
         return process.env.DOCKER_NETWORK.trim();
     }
@@ -42,11 +44,11 @@ async function resolveDockerNetwork(onLog = () => {}) {
         const networks = Object.keys(caddyInfo?.NetworkSettings?.Networks || {});
         if (networks.length > 0) {
             const preferred = networks.find((n) => n.includes('paas')) || networks[0];
-            onLog(`U zbulua rrjeti Docker i Caddy-t: ${preferred}`);
+            onRaw(`Detected Caddy Docker network: ${preferred}`);
             return preferred;
         }
     } catch (err) {
-        onLog(`⚠️ Nuk u lexua dot rrjeti i '${CADDY_CONTAINER}' (${err.message}), po provohet 'paas-net'.`);
+        onRaw(`Could not inspect '${CADDY_CONTAINER}' network (${err.message}); falling back to 'paas-net'.`);
     }
 
     return 'paas-net';
@@ -58,10 +60,14 @@ function resolveNodeVersion(buildDir, config) {
         config?.environment?.NODE_VERSION ||
         '';
 
-    const candidateDirs = [
-        config?.build?.rootDirectory ? path.join(buildDir, config.build.rootDirectory) : null,
-        buildDir
-    ].filter(Boolean);
+    const candidateDirs = [];
+    if (config?.build?.rootDirectory) {
+        const resolvedSub = path.resolve(buildDir, config.build.rootDirectory);
+        if (resolvedSub.startsWith(path.resolve(buildDir) + path.sep)) {
+            candidateDirs.push(resolvedSub);
+        }
+    }
+    candidateDirs.push(buildDir);
 
     for (const dir of candidateDirs) {
         for (const fileName of ['.nvmrc', '.node-version']) {
@@ -83,8 +89,7 @@ function resolveNodeVersion(buildDir, config) {
                     const match = engineSpec.match(/\d+(?:\.\d+){0,2}/);
                     if (match) return match[0];
                 }
-            } catch (_) {
-            }
+            } catch (_) {}
         }
     }
 
@@ -103,32 +108,38 @@ function sanitizeNodeTag(rawVersion) {
     return '22-alpine';
 }
 
-function generateDockerfile(buildDir, config, onLog = () => {}) {
+function sanitizeSingleLine(value, fieldName) {
+    const str = String(value || '').trim();
+    if (/[\r\n\0]/.test(str)) {
+        throw new Error(`Invalid multi-line input in ${fieldName}.`);
+    }
+    return str;
+}
+
+function generateDockerfile(buildDir, config, onStep = () => {}) {
     const { build, deploy, networking } = config;
     const dockerfilePath = path.join(buildDir, 'Dockerfile');
 
     if (fs.existsSync(dockerfilePath)) {
-        onLog('U gjet Dockerfile ekzistues në repository — po përdoret ai.');
+        onStep('BUILD', 'Using existing Dockerfile from repository.');
         return dockerfilePath;
     }
 
     const detectedVersion = resolveNodeVersion(buildDir, config);
     const baseImageTag = sanitizeNodeTag(detectedVersion);
 
-    const workDir = build.rootDirectory
-        ? `/app/${String(build.rootDirectory).replace(/^\/+|\/+$/g, '')}`
-        : '/app';
+    const safeRootDir = build.rootDirectory
+        ? sanitizeSingleLine(build.rootDirectory, 'rootDirectory').replace(/^\/+|\/+$/g, '')
+        : '';
+    const workDir = safeRootDir ? `/app/${safeRootDir}` : '/app';
 
-    const hasBuildCmd = Boolean(build.buildCommand && build.buildCommand.trim());
-    const buildDeps = hasBuildCmd
-        ? 'RUN apk add --no-cache python3 make g++'
-        : '';
-    const buildStep = hasBuildCmd
-        ? `RUN ${build.buildCommand.trim()}`
-        : '# No build command specified';
-    const preDeploy = deploy.preDeployCommand && deploy.preDeployCommand.trim()
-        ? `RUN ${deploy.preDeployCommand.trim()}`
-        : '';
+    const buildCommand = sanitizeSingleLine(build.buildCommand, 'buildCommand');
+    const preDeployCommand = sanitizeSingleLine(deploy.preDeployCommand, 'preDeployCommand');
+    const startCommand = sanitizeSingleLine(deploy.startCommand, 'startCommand');
+
+    const buildDeps = buildCommand ? 'RUN apk add --no-cache python3 make g++' : '';
+    const buildStep = buildCommand ? `RUN ${buildCommand}` : '# No build command specified';
+    const preDeploy = preDeployCommand ? `RUN ${preDeployCommand}` : '';
 
     const content = `FROM node:${baseImageTag}
 WORKDIR /app
@@ -137,65 +148,106 @@ WORKDIR ${workDir}
 ${buildDeps}
 ${buildStep}
 ${preDeploy}
-ENV PORT=${networking.internalPort}
-EXPOSE ${networking.internalPort}
-CMD ["sh", "-c", "${deploy.startCommand.replace(/"/g, '\\"')}"]
+ENV PORT=${Number(networking.internalPort)}
+EXPOSE ${Number(networking.internalPort)}
+CMD ["sh", "-c", ${JSON.stringify(startCommand)}]
 `;
-    fs.writeFileSync(dockerfilePath, content);
-    onLog(`U gjenerua Dockerfile automatikisht me imazhin bazë node:${baseImageTag}.`);
+    fs.writeFileSync(dockerfilePath, content, 'utf8');
+    onStep('BUILD', `Generated Dockerfile automatically (node:${baseImageTag}).`);
     return dockerfilePath;
 }
 
-function runDockerBuild(imageTag, buildDir, onLog = () => {}) {
+function runDockerBuild(imageTag, buildDir, onRaw = () => {}) {
     return new Promise((resolve, reject) => {
         const args = ['build', '-t', imageTag, buildDir];
-        onLog(`$ docker ${args.join(' ')}`);
-
         const child = spawn('docker', args);
+
+        const tailLines = [];
+        let timedOut = false;
+
+        const timer = setTimeout(() => {
+            timedOut = true;
+            child.kill('SIGKILL');
+        }, DOCKER_BUILD_TIMEOUT_MS);
 
         const handleOutput = (data) => {
             const lines = data.toString('utf8').split(/\r?\n/).filter(Boolean);
-            for (const line of lines) onLog(line);
+            for (const line of lines) {
+                onRaw(line);
+                tailLines.push(line);
+                if (tailLines.length > 50) tailLines.shift();
+            }
         };
 
         child.stdout.on('data', handleOutput);
         child.stderr.on('data', handleOutput);
 
-        child.on('error', (err) => reject(new Error(`Docker CLI nuk u ekzekutua: ${err.message}`)));
+        child.on('error', (err) => {
+            clearTimeout(timer);
+            const wrapped = new Error(`Failed to execute Docker CLI: ${err.message}`);
+            wrapped.rawOutput = err.message;
+            reject(wrapped);
+        });
+
         child.on('close', (code) => {
+            clearTimeout(timer);
+            if (timedOut) {
+                const err = new Error('Docker build timed out.');
+                err.rawOutput = 'timeout';
+                return reject(err);
+            }
             if (code !== 0) {
-                return reject(new Error(`Docker build dështoi me kodin ${code}. Shiko log-et sipër.`));
+                const err = new Error(`Docker build exited with code ${code}.`);
+                err.rawOutput = tailLines.join('\n');
+                return reject(err);
             }
             resolve();
         });
     });
 }
 
-async function buildAndRunContainer(buildDir, config, hostPort, onLog = () => {}) {
+async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) {
+    const onStep = callbacks.onStep || (() => {});
+    const onRaw = callbacks.onRaw || (() => {});
+    const allowReplaceUnmanaged = Boolean(callbacks.allowReplaceUnmanaged);
+
     const { general, networking, environment } = config;
     const containerName = normalizeServiceName(general.name);
     const imageTag = `minipaas/${containerName}:latest`;
     const plan = COMPUTE_PLANS[general.computePlan] || COMPUTE_PLANS.standard;
 
-    const dockerfilePath = generateDockerfile(buildDir, config, onLog);
+    const dockerfilePath = generateDockerfile(buildDir, config, onStep);
 
-    onLog(`Duke ndërtuar imazhin ${imageTag}...`);
-    await runDockerBuild(imageTag, buildDir, onLog);
+    onStep('BUILD', 'Building container image...');
+    await runDockerBuild(imageTag, buildDir, onRaw);
+    onStep('BUILD', 'Container image built successfully.');
 
-    onLog('Duke pastruar kontejnerin e vjetër (nëse ekziston)...');
+    onStep('DEPLOY', `Starting container on internal port ${networking.internalPort}...`);
+
+    // Prevent overwriting an unrelated container running on the host
     try {
         const existing = docker.getContainer(containerName);
+        const info = await existing.inspect();
+        const isManaged = info?.Config?.Labels?.['minipaas.managed'] === 'true';
+        if (!isManaged && !allowReplaceUnmanaged) {
+            throw new Error(`Container name "${containerName}" conflicts with an unmanaged host container.`);
+        }
         await existing.stop().catch(() => {});
         await existing.remove({ force: true }).catch(() => {});
-    } catch (_) {}
+    } catch (err) {
+        if (err.statusCode !== 404) {
+            throw err;
+        }
+    }
 
+    // Keep PORT last so user env cannot break port mapping
     const mergedEnv = {
-        PORT: String(networking.internalPort),
-        ...(environment || {})
+        ...(environment || {}),
+        PORT: String(networking.internalPort)
     };
     const envArray = Object.entries(mergedEnv).map(([k, v]) => `${k}=${v}`);
     const internalPortStr = `${networking.internalPort}/tcp`;
-    const dockerNetwork = await resolveDockerNetwork(onLog);
+    const dockerNetwork = await resolveDockerNetwork(onRaw);
 
     const hostConfig = {
         PortBindings: {
@@ -203,30 +255,32 @@ async function buildAndRunContainer(buildDir, config, hostPort, onLog = () => {}
         },
         RestartPolicy: { Name: 'unless-stopped' },
         Memory: plan.memoryBytes,
-        NanoCpus: plan.nanoCpus
+        MemorySwap: plan.memoryBytes,
+        NanoCpus: plan.nanoCpus,
+        PidsLimit: 128,
+        CapDrop: ['ALL'],
+        SecurityOpt: ['no-new-privileges:true']
     };
 
     if (dockerNetwork) {
         hostConfig.NetworkMode = dockerNetwork;
     }
 
-    onLog(
-        `Duke krijuar kontejnerin '${containerName}' ` +
-        `(127.0.0.1:${hostPort} -> ${networking.internalPort}` +
-        `${dockerNetwork ? `, network: ${dockerNetwork}` : ''})...`
-    );
-
     const container = await docker.createContainer({
         Image: imageTag,
         name: containerName,
         Tty: true,
         Env: envArray,
+        Labels: {
+            'minipaas.managed': 'true',
+            'minipaas.service': containerName
+        },
         ExposedPorts: { [internalPortStr]: {} },
         HostConfig: hostConfig
     });
 
     await container.start();
-    onLog(`Kontejneri u nis me ID: ${container.id.slice(0, 12)}`);
+    onStep('DEPLOY', `Container started (ID: ${container.id.slice(0, 12)}).`);
 
     return { containerId: container.id, dockerfilePath };
 }
@@ -258,14 +312,21 @@ async function removeContainer(serviceName) {
     await container.remove({ force: true }).catch(() => {});
 }
 
-async function getContainerLogs(serviceName, tail = 150) {
+async function getContainerLogs(serviceName, rawTail = 150) {
+    const parsedTail = parseInt(rawTail, 10);
+    const tail = Number.isFinite(parsedTail) ? Math.min(Math.max(parsedTail, 1), 1000) : 150;
+
     const container = docker.getContainer(normalizeServiceName(serviceName));
     const logsBuffer = await container.logs({
         stdout: true,
         stderr: true,
-        tail: Number(tail),
+        tail,
         timestamps: true
     });
+
+    if (logsBuffer.length > MAX_CONTAINER_LOG_BYTES) {
+        return logsBuffer.subarray(logsBuffer.length - MAX_CONTAINER_LOG_BYTES).toString('utf8');
+    }
     return logsBuffer.toString('utf8');
 }
 

@@ -3,38 +3,87 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const BUILDS_ROOT = process.env.BUILDS_ROOT || path.resolve(os.homedir(), 'minipaas/builds');
+const BUILDS_ROOT = path.resolve(process.env.BUILDS_ROOT || path.join(os.homedir(), 'minipaas/builds'));
+const GIT_CLONE_TIMEOUT_MS = Number(process.env.GIT_CLONE_TIMEOUT_MS || 90000);
 
-function cloneRepository(serviceName, repoUrl, branch = 'main', onLog = () => {}) {
+function resolveSafeBuildDir(serviceName) {
+    const resolved = path.resolve(BUILDS_ROOT, serviceName);
+    if (!resolved.startsWith(BUILDS_ROOT + path.sep)) {
+        throw new Error('Invalid build target directory.');
+    }
+    return resolved;
+}
+
+async function cloneRepository(serviceName, repoUrl, branch = 'main', onRaw = () => {}) {
+    const targetDir = resolveSafeBuildDir(serviceName);
+    const safeBranch = String(branch || 'main').trim();
+
+    await fs.promises.rm(targetDir, { recursive: true, force: true });
+    await fs.promises.mkdir(targetDir, { recursive: true });
+
     return new Promise((resolve, reject) => {
-        const targetDir = path.join(BUILDS_ROOT, serviceName);
+        const args = [
+            '-c', 'core.hooksPath=/dev/null',
+            'clone',
+            '--branch', safeBranch,
+            '--single-branch',
+            '--depth', '1',
+            '--',
+            repoUrl,
+            targetDir
+        ];
 
-        if (fs.existsSync(targetDir)) {
-            fs.rmSync(targetDir, { recursive: true, force: true });
-        }
-        fs.mkdirSync(targetDir, { recursive: true });
+        const child = spawn('git', args, {
+            env: {
+                ...process.env,
+                GIT_TERMINAL_PROMPT: '0',
+                GIT_CONFIG_NOSYSTEM: '1',
+                GIT_LFS_SKIP_SMUDGE: '1'
+            }
+        });
 
-        const args = ['clone', '--progress', '--branch', branch || 'main', '--single-branch', '--depth', '1', repoUrl, targetDir];
-        onLog(`$ git ${args.join(' ')}`);
+        const tailLines = [];
+        let timedOut = false;
 
-        const child = spawn('git', args);
+        const timer = setTimeout(() => {
+            timedOut = true;
+            child.kill('SIGKILL');
+        }, GIT_CLONE_TIMEOUT_MS);
 
         const handleOutput = (data) => {
             const lines = data.toString('utf8').split(/\r?\n/).filter(Boolean);
-            for (const line of lines) onLog(line);
+            for (const line of lines) {
+                onRaw(line);
+                tailLines.push(line);
+                if (tailLines.length > 40) tailLines.shift();
+            }
         };
 
         child.stdout.on('data', handleOutput);
         child.stderr.on('data', handleOutput);
 
-        child.on('error', (err) => reject(new Error(`Git nuk mund të niset: ${err.message}`)));
+        child.on('error', (err) => {
+            clearTimeout(timer);
+            const wrapped = new Error(`Failed to execute git: ${err.message}`);
+            wrapped.rawOutput = err.message;
+            reject(wrapped);
+        });
+
         child.on('close', (code) => {
+            clearTimeout(timer);
+            if (timedOut) {
+                const err = new Error('Git clone timed out.');
+                err.rawOutput = 'timed out';
+                return reject(err);
+            }
             if (code !== 0) {
-                return reject(new Error(`Git clone dështoi me kodin ${code}. Kontrollo URL-në ose degën '${branch}'.`));
+                const err = new Error(`Git clone exited with code ${code}.`);
+                err.rawOutput = tailLines.join('\n');
+                return reject(err);
             }
             resolve(targetDir);
         });
     });
 }
 
-module.exports = { cloneRepository, BUILDS_ROOT };
+module.exports = { cloneRepository, resolveSafeBuildDir, BUILDS_ROOT };

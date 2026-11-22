@@ -3,19 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Mini-PaaS — Service Control & Deployment</title>
+    <title>Mini-PaaS — Deployment Workspace</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <!-- Top Header -->
     <header class="top-bar">
         <div class="header-container">
             <div class="breadcrumb">
-                <span class="badge-type">MINI-PAAS CONTROL</span>
-                <h1>Service Configuration & Runtime</h1>
+                <span class="badge-type">MINI-PAAS</span>
+                <h1 id="headerTitle">Deployment Workspace</h1>
             </div>
             <div class="header-meta">
-                <span class="meta-item" id="nodeMeta">Node: <code>192.168.1.21</code></span>
                 <span class="status-pill" id="engineStatusPill">
                     <span class="dot"></span>
                     <span id="engineStatusText">Checking Engine...</span>
@@ -24,285 +22,359 @@
         </div>
     </header>
 
-    <div class="page-wrapper">
-        <!-- Kolona Kryesore -->
+    <!-- VIEW 1: WORKSPACE & DEPLOYMENT FORM -->
+    <div id="workspaceView" class="page-wrapper">
         <main class="settings-content">
-            <!-- Paneli i Shërbimeve & Log-eve Live -->
-            <section id="deployments" class="panel">
+            <!-- Deployed Projects Buttons -->
+            <section id="projects" class="panel">
                 <div class="panel-header panel-header-flex">
                     <div>
-                        <h2>Deployed Services</h2>
-                        <p class="panel-subtitle">Live container state, build output, and preview access</p>
+                        <h2>Your Projects</h2>
+                        <p class="panel-subtitle">Select any deployed project to inspect logs, export data, or manage lifecycle</p>
                     </div>
-                    <button type="button" id="refreshAllBtn" class="btn-secondary">Refresh</button>
+                    <button type="button" id="refreshProjectsBtn" class="btn-secondary">Refresh</button>
                 </div>
-
-                <div id="servicesList" class="services-container">
-                    <p class="muted">Loading services...</p>
-                </div>
-
-                <div class="logs-section">
-                    <div class="logs-toolbar">
-                        <span id="activeLogsLabel" class="logs-title">Logs: —</span>
-                        <div class="log-tabs">
-                            <button type="button" id="tabBuildLogs" class="log-tab active">Build & Deploy Logs</button>
-                            <button type="button" id="tabContainerLogs" class="log-tab">Container Logs</button>
-                        </div>
-                    </div>
-                    <pre id="logsTerminal" class="terminal-box">Select a service or start a deployment to stream logs...</pre>
+                <div id="projectsGrid" class="projects-grid">
+                    <p class="muted">Loading projects...</p>
                 </div>
             </section>
 
-            <!-- Forma e Deploy-it -->
-            <form id="paas-deploy-form">
-                <!-- 1. GENERAL -->
-                <section id="general" class="panel">
+            <!-- Deployment Form -->
+            <form id="paas-deploy-form" novalidate>
+                <!-- 1. IDENTITY & COMPUTE PROFILE -->
+                <section id="identity" class="panel">
                     <div class="panel-header">
-                        <h2>General</h2>
+                        <h2>Identity & Compute Profile</h2>
+                        <p class="panel-subtitle">Define your workload identifier and execution tier</p>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="serviceName">Name</label>
-                            <p>Unique slug for your service (lowercase letters, numbers, and hyphens).</p>
+                            <label for="serviceName">Project Identifier</label>
+                            <p>Unique lowercase slug using letters, digits, and hyphens (2–50 chars).</p>
                         </div>
                         <div class="setting-control">
-                            <input type="text" id="serviceName" name="serviceName" placeholder="e.g. personal-cv" required>
-                            <small class="hint">
-                                Preview route: <code id="previewUrl">/preview/app-name/</code>
-                                &nbsp;|&nbsp; Subdomain target: <code id="subdomainUrl">http://app-name.192.168.1.21.nip.io</code>
-                            </small>
+                            <input type="text" id="serviceName" name="serviceName" placeholder="e.g. portfolio-api" maxlength="50" autocomplete="off" required>
+                            <span class="field-error" id="err-serviceName"></span>
+                            <small class="hint">Preview endpoint: <code id="previewUrl">/preview/project-slug/</code></small>
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="computePlan">Container Resource Limits</label>
-                            <p>CPU and RAM allocation per container to protect host stability.</p>
+                            <label for="computePlan">Workload Type & Resource Limit</label>
+                            <p>Choose Static Website for HTML/CSS/JS bundles or a containerized tier for backend services.</p>
                         </div>
                         <div class="setting-control">
                             <select id="computePlan" name="computePlan">
-                                <option value="micro">Micro — 256 MB RAM / 0.5 vCPU</option>
-                                <option value="standard" selected>Standard — 512 MB RAM / 1.0 vCPU</option>
-                                <option value="pro">Pro — 1024 MB RAM / 2.0 vCPU</option>
+                                <option value="static">Static Website — HTML, CSS, JS (Lightweight Static Host)</option>
+                                <option value="micro">Micro Instance — 256 MB RAM · 0.5 vCPU</option>
+                                <option value="standard" selected>Standard Instance — 512 MB RAM · 1.0 vCPU</option>
+                                <option value="pro">Pro Instance — 1024 MB RAM · 2.0 vCPU</option>
                             </select>
+                            <span class="field-error" id="err-computePlan"></span>
                         </div>
                     </div>
                 </section>
 
-                <!-- 2. BUILD -->
-                <section id="build" class="panel">
+                <!-- 2. REPOSITORY & BUILD PIPELINE -->
+                <section id="source" class="panel">
                     <div class="panel-header">
-                        <h2>Build</h2>
+                        <h2>Repository & Build Pipeline</h2>
+                        <p class="panel-subtitle">Connect your public HTTPS Git repository and build instructions</p>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="repoUrl">Source Repository</label>
-                            <p>Git repository URL (HTTPS or SSH) for your service.</p>
+                            <label for="repoUrl">Git Source URL</label>
+                            <p>HTTPS repository address (local or private network addresses are blocked).</p>
                         </div>
                         <div class="setting-control">
-                            <div class="input-with-icon">
+                            <div class="input-with-icon" id="wrap-repoUrl">
                                 <span class="icon">⌥</span>
-                                <input type="text" id="repoUrl" name="repoUrl" placeholder="https://github.com/hgjoni20/personal-cv.git" required>
+                                <input type="url" id="repoUrl" name="repoUrl" placeholder="https://github.com/username/repository.git" autocomplete="off" required>
                             </div>
+                            <span class="field-error" id="err-repoUrl"></span>
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="branch">Branch</label>
-                            <p>Git branch to clone and build.</p>
+                            <label for="branch">Target Branch</label>
+                            <p>Branch used for shallow clone during build.</p>
                         </div>
                         <div class="setting-control">
-                            <input type="text" id="branch" name="branch" value="main" required>
+                            <input type="text" id="branch" name="branch" value="main" maxlength="100" autocomplete="off" required>
+                            <span class="field-error" id="err-branch"></span>
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="rootDir">Root Directory <span class="tag-optional">Optional</span></label>
-                            <p>Subdirectory inside the repository where build and start commands run.</p>
+                            <label for="rootDir">Working Subdirectory <span class="tag-optional">Optional</span></label>
+                            <p>Relative folder inside the repository (e.g. <code>frontend</code> or <code>api</code>).</p>
                         </div>
                         <div class="setting-control">
-                            <input type="text" id="rootDir" name="rootDir" placeholder="e.g. backend">
+                            <input type="text" id="rootDir" name="rootDir" placeholder="Leave blank for repository root" maxlength="200" autocomplete="off">
+                            <span class="field-error" id="err-rootDir"></span>
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="buildCommand">Build Command <span class="tag-optional">Optional</span></label>
-                            <p>Executed during image build (e.g. <code>npm install</code> or leave empty if no build step is needed).</p>
+                            <p id="buildCommandHelp">Executed during image build (e.g. <code>npm install</code> or <code>npm run build</code>).</p>
                         </div>
                         <div class="setting-control">
-                            <div class="terminal-input">
+                            <div class="terminal-input" id="wrap-buildCommand">
                                 <span class="prompt-prefix" id="buildPrefix">./ $</span>
-                                <input type="text" id="buildCommand" name="buildCommand" value="npm install">
+                                <input type="text" id="buildCommand" name="buildCommand" value="npm install" maxlength="500" autocomplete="off">
                             </div>
+                            <span class="field-error" id="err-buildCommand"></span>
+                        </div>
+                    </div>
+
+                    <!-- Shown only for Static Websites -->
+                    <div class="setting-row hidden" id="publishDirRow">
+                        <div class="setting-info">
+                            <label for="publishDir">Publish Directory</label>
+                            <p>Folder containing <code>index.html</code> and static assets (use <code>.</code> for root, or <code>dist</code> / <code>public</code>).</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="publishDir" name="publishDir" value="." placeholder="e.g. dist, build, public, or ." maxlength="200" autocomplete="off">
+                            <span class="field-error" id="err-publishDir"></span>
                         </div>
                     </div>
                 </section>
 
-                <!-- 3. DEPLOY -->
-                <section id="deploy" class="panel">
+                <!-- 3. RUNTIME & PROCESS CONTROL (Container workloads only) -->
+                <section id="runtime" class="panel">
                     <div class="panel-header">
-                        <h2>Deploy</h2>
+                        <h2>Runtime & Process Control</h2>
+                        <p class="panel-subtitle">Startup hooks, execution entrypoint, and internal port binding</p>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="preDeployCommand">Pre-Deploy Command <span class="tag-optional">Optional</span></label>
-                            <p>Runs during build before the start command.</p>
+                            <label for="preDeployCommand">Pre-Launch Hook <span class="tag-optional">Optional</span></label>
+                            <p>Single-line preparation step run after build (e.g. database migration).</p>
                         </div>
                         <div class="setting-control">
-                            <div class="terminal-input">
+                            <div class="terminal-input" id="wrap-preDeployCommand">
                                 <span class="prompt-prefix" id="preDeployPrefix">./ $</span>
-                                <input type="text" id="preDeployCommand" name="preDeployCommand" placeholder="e.g. npx prisma migrate deploy">
+                                <input type="text" id="preDeployCommand" name="preDeployCommand" placeholder="e.g. npx prisma migrate deploy" maxlength="500" autocomplete="off">
                             </div>
+                            <span class="field-error" id="err-preDeployCommand"></span>
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="startCommand">Start Command</label>
-                            <p>Command used to start your application inside the container.</p>
+                            <label for="startCommand">Entrypoint Command</label>
+                            <p>Command that starts the application process inside the container.</p>
                         </div>
                         <div class="setting-control">
-                            <div class="terminal-input">
+                            <div class="terminal-input" id="wrap-startCommand">
                                 <span class="prompt-prefix" id="startPrefix">./ $</span>
-                                <input type="text" id="startCommand" name="startCommand" value="node server.js" required>
+                                <input type="text" id="startCommand" name="startCommand" value="node server.js" maxlength="500" autocomplete="off" required>
                             </div>
+                            <span class="field-error" id="err-startCommand"></span>
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="autoDeploy">Auto-Deploy</label>
-                            <p>Deployment trigger mode for this service configuration.</p>
-                        </div>
-                        <div class="setting-control">
-                            <select id="autoDeploy" name="autoDeploy">
-                                <option value="manual" selected>Manual Only</option>
-                                <option value="on_commit">On Commit</option>
-                            </select>
-                        </div>
-                    </div>
-                </section>
-
-                <!-- 4. ENVIRONMENT VARIABLES -->
-                <section id="environment" class="panel">
-                    <div class="panel-header">
-                        <h2>Environment Variables</h2>
-                    </div>
-                    <div class="setting-row single-col">
-                        <div class="setting-info">
-                            <p>Variables injected into the container at runtime (<code>PORT</code> is also set automatically from Internal Port).</p>
-                        </div>
-                        <div id="env-list" class="env-list">
-                            <div class="env-row">
-                                <input type="text" placeholder="KEY (e.g. NODE_ENV)" class="env-key" value="NODE_ENV">
-                                <input type="text" placeholder="VALUE" class="env-val" value="production">
-                                <button type="button" class="btn-icon-remove" title="Remove">✕</button>
-                            </div>
-                        </div>
-                        <button type="button" id="add-env-btn" class="btn-secondary">+ Add Environment Variable</button>
-                    </div>
-                </section>
-
-                <!-- 5. NETWORKING & DOMAINS -->
-                <section id="networking" class="panel">
-                    <div class="panel-header">
-                        <h2>Networking & Custom Domains</h2>
-                    </div>
-
-                    <div class="setting-row">
-                        <div class="setting-info">
-                            <label for="internalPort">Internal Container Port</label>
-                            <p>Port your app listens on inside the container (mapped to <code>127.0.0.1</code> on the host).</p>
+                            <label for="internalPort">Application Listen Port</label>
+                            <p>Internal TCP port (80–65535). Injected automatically via <code>PORT</code>.</p>
                         </div>
                         <div class="setting-control">
                             <input type="number" id="internalPort" name="internalPort" value="3000" min="80" max="65535" required>
-                        </div>
-                    </div>
-
-                    <div class="setting-row">
-                        <div class="setting-info">
-                            <label for="customDomain">Custom Domain <span class="tag-optional">Optional</span></label>
-                            <p>Optional custom domain when Caddy reverse proxy is enabled on the host.</p>
-                        </div>
-                        <div class="setting-control">
-                            <input type="text" id="customDomain" name="customDomain" placeholder="e.g. cv.domain-yt.com">
-                        </div>
-                    </div>
-
-                    <div class="setting-row">
-                        <div class="setting-info">
-                            <label>Default Subdomain</label>
-                            <p>Enable nip.io subdomain routing when Caddy is active.</p>
-                        </div>
-                        <div class="setting-control toggle-wrapper">
-                            <label class="switch">
-                                <input type="checkbox" id="enableSubdomain" checked>
-                                <span class="slider"></span>
-                            </label>
-                            <span id="subdomainStatusText" class="toggle-label">Enabled</span>
+                            <span class="field-error" id="err-internalPort"></span>
                         </div>
                     </div>
                 </section>
 
-                <!-- 6. HEALTH CHECKS & MAINTENANCE -->
-                <section id="health" class="panel">
+                <!-- 4. ENVIRONMENT & SECRETS (Container workloads only) -->
+                <section id="environment" class="panel">
                     <div class="panel-header">
-                        <h2>Health Checks & Maintenance</h2>
+                        <h2>Environment & Secrets</h2>
+                        <p class="panel-subtitle">Runtime variables injected securely into the workload</p>
+                    </div>
+                    <div class="setting-row single-col">
+                        <div id="env-list" class="env-list">
+                            <div class="env-row">
+                                <input type="text" placeholder="KEY (e.g. NODE_ENV)" class="env-key" value="NODE_ENV" maxlength="128" autocomplete="off">
+                                <input type="text" placeholder="VALUE" class="env-val" value="production" autocomplete="off">
+                                <button type="button" class="btn-icon-remove" title="Remove">✕</button>
+                            </div>
+                        </div>
+                        <span class="field-error" id="err-environment"></span>
+                        <button type="button" id="add-env-btn" class="btn-secondary">+ Add Variable</button>
+                    </div>
+                </section>
+
+                <!-- 5. ROUTING & AVAILABILITY -->
+                <section id="routing" class="panel">
+                    <div class="panel-header">
+                        <h2>Routing & Availability</h2>
+                        <p class="panel-subtitle">Optional custom domain mapping and traffic state</p>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="healthCheckPath">Health Check Path <span class="tag-optional">Optional</span></label>
-                            <p>Optional endpoint path for health checks.</p>
+                            <label for="customDomain">Custom Hostname <span class="tag-optional">Optional</span></label>
+                            <p>Leave empty unless mapping a dedicated FQDN (no protocol or path).</p>
                         </div>
                         <div class="setting-control">
-                            <input type="text" id="healthCheckPath" name="healthCheckPath" placeholder="e.g. /health">
+                            <input type="text" id="customDomain" name="customDomain" placeholder="e.g. app.example.com" maxlength="253" autocomplete="off">
+                            <span class="field-error" id="err-customDomain"></span>
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
                             <label>Maintenance Mode</label>
-                            <p>Mark service as under maintenance instead of live traffic.</p>
+                            <p>Temporarily respond with 503 Maintenance instead of routing live traffic.</p>
                         </div>
                         <div class="setting-control toggle-wrapper">
                             <label class="switch">
                                 <input type="checkbox" id="maintenanceMode">
                                 <span class="slider"></span>
                             </label>
-                            <span id="maintenanceStatusText" class="toggle-label">Maintenance Mode Disabled</span>
+                            <span id="maintenanceStatusText" class="toggle-label">Disabled</span>
                         </div>
                     </div>
                 </section>
 
                 <div id="deployFeedback" class="feedback-banner hidden"></div>
 
-                <!-- Submit Action Bar -->
                 <div class="form-actions-bar">
-                    <button type="reset" class="btn-secondary">Reset Form</button>
-                    <button type="submit" id="submitDeployBtn" class="btn-primary">Create & Deploy Web Service</button>
+                    <button type="reset" class="btn-secondary">Reset Configuration</button>
+                    <button type="submit" id="submitDeployBtn" class="btn-primary">Deploy Workload</button>
                 </div>
             </form>
+
+            <!-- BOTTOM LIVE BUILD LOGS (Opens ONLY after successful form submit) -->
+            <section id="bottomBuildConsole" class="panel hidden">
+                <div class="panel-header panel-header-flex">
+                    <div>
+                        <div style="display:flex;align-items:center;gap:0.65rem;">
+                            <h2 id="bottomBuildTitle">Deployment Pipeline</h2>
+                            <span id="bottomBuildBadge" class="state-badge building">building</span>
+                        </div>
+                        <p class="panel-subtitle">Real-time standardized build progress</p>
+                    </div>
+                    <div style="display:flex;gap:0.5rem;">
+                        <button type="button" id="openDeployedProjectBtn" class="btn-secondary">Open Project View →</button>
+                        <button type="button" id="closeBottomConsoleBtn" class="btn-secondary">Close</button>
+                    </div>
+                </div>
+                <div class="logs-section">
+                    <pre id="bottomBuildTerminal" class="terminal-box">Initializing deployment pipeline...</pre>
+                </div>
+            </section>
         </main>
 
-        <!-- Right Sidebar Navigation -->
         <aside class="right-nav">
             <nav id="section-nav">
-                <a href="#deployments" class="nav-link active">Services & Logs</a>
-                <a href="#general" class="nav-link">General</a>
-                <a href="#build" class="nav-link">Build</a>
-                <a href="#deploy" class="nav-link">Deploy</a>
-                <a href="#environment" class="nav-link">Environment</a>
-                <a href="#networking" class="nav-link">Networking</a>
-                <a href="#health" class="nav-link">Health & Maintenance</a>
+                <a href="#projects" class="nav-link active">Your Projects</a>
+                <a href="#identity" class="nav-link">Identity & Tier</a>
+                <a href="#source" class="nav-link">Source & Build</a>
+                <a href="#runtime" class="nav-link" id="nav-runtime">Runtime</a>
+                <a href="#environment" class="nav-link" id="nav-environment">Environment</a>
+                <a href="#routing" class="nav-link">Routing</a>
             </nav>
         </aside>
+    </div>
+
+    <!-- VIEW 2: DEDICATED PROJECT MANAGEMENT VIEW -->
+    <div id="projectDetailView" class="detail-wrapper hidden">
+        <div class="detail-topbar">
+            <div class="detail-identity">
+                <button type="button" id="backToWorkspaceBtn" class="btn-secondary">← All Projects</button>
+                <span id="detailName" class="detail-title">project</span>
+                <span id="detailStatusBadge" class="state-badge">unknown</span>
+                <span id="detailTierBadge" class="tier-chip">standard</span>
+                <span id="detailBranchMeta" class="muted">branch: main</span>
+            </div>
+            <div class="detail-actions">
+                <a id="detailPreviewLink" class="preview-link hidden" href="#" target="_blank" rel="noopener">Open Live Preview ↗</a>
+                <button type="button" id="detailRefreshBtn" class="btn-secondary">Refresh</button>
+            </div>
+        </div>
+
+        <div id="detailErrorBanner" class="feedback-banner err hidden"></div>
+
+        <!-- Project Logs -->
+        <section class="panel">
+            <div class="panel-header panel-header-flex">
+                <div>
+                    <h2>Service Console</h2>
+                    <p class="panel-subtitle">Standardized build pipeline events and application runtime output</p>
+                </div>
+                <div class="log-tabs">
+                    <button type="button" id="detailTabBuild" class="log-tab active">Build Pipeline</button>
+                    <button type="button" id="detailTabRuntime" class="log-tab">Runtime Output</button>
+                    <button type="button" id="copyLogsBtn" class="btn-secondary">Copy</button>
+                </div>
+            </div>
+            <div class="logs-section">
+                <pre id="detailLogsTerminal" class="terminal-box">Loading console output...</pre>
+            </div>
+        </section>
+
+        <!-- Lifecycle & Data Export -->
+        <section class="panel">
+            <div class="panel-header">
+                <h2>Operations & Data</h2>
+                <p class="panel-subtitle">Runtime controls and database snapshot downloads</p>
+            </div>
+
+            <div class="setting-row">
+                <div class="setting-info">
+                    <label>Restart Runtime</label>
+                    <p>Gracefully restart the active container without rebuilding the image.</p>
+                </div>
+                <div class="setting-control">
+                    <button type="button" id="detailRestartBtn" class="btn-secondary">Restart Instance</button>
+                    <span class="hint" id="detailRestartFeedback"></span>
+                </div>
+            </div>
+
+            <div class="setting-row">
+                <div class="setting-info">
+                    <label>Database Backup Export</label>
+                    <p>Download a backup archive if this project stores an embedded SQLite database (<code>.db</code> / <code>.sqlite</code>).</p>
+                </div>
+                <div class="setting-control">
+                    <button type="button" id="detailExportDbBtn" class="btn-secondary">Download Database Backup</button>
+                    <span class="hint" id="detailDbFeedback"></span>
+                </div>
+            </div>
+        </section>
+
+        <!-- Danger Zone -->
+        <section class="panel panel-danger">
+            <div class="panel-header">
+                <h2>Danger Zone</h2>
+                <p class="panel-subtitle">Irreversible destructive actions for this workload</p>
+            </div>
+
+            <div class="setting-row">
+                <div class="setting-info">
+                    <label>Delete Project Permanently</label>
+                    <p>Stops and removes the container, clears routing rules, and deletes build files from disk.</p>
+                </div>
+                <div class="setting-control danger-confirm-group">
+                    <small class="hint">Type <code id="deleteConfirmSlug">project</code> below to confirm deletion:</small>
+                    <div class="danger-confirm-row">
+                        <input type="text" id="deleteConfirmInput" placeholder="Enter project slug" autocomplete="off">
+                        <button type="button" id="detailDeleteBtn" class="btn-danger" disabled>Delete Permanently</button>
+                    </div>
+                    <span class="field-error" id="err-deleteConfirm"></span>
+                </div>
+            </div>
+        </section>
     </div>
 
     <script src="app.js"></script>

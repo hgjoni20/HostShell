@@ -1,8 +1,11 @@
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
 
-const CADDY_CONF_DIR = process.env.CADDY_CONF_DIR || '/etc/caddy/conf.d';
+const execFileAsync = promisify(execFile);
+
+const CADDY_CONF_DIR = path.resolve(process.env.CADDY_CONF_DIR || '/etc/caddy/conf.d');
 const CADDYFILE_PATH = process.env.CADDYFILE_PATH || '/etc/caddy/Caddyfile';
 const CADDY_CONTAINER = process.env.CADDY_CONTAINER || 'minipaas-caddy';
 const CADDY_ENABLED = process.env.ENABLE_CADDY === 'true';
@@ -11,6 +14,7 @@ const CADDY_IN_DOCKER = process.env.CADDY_IN_DOCKER !== 'false';
 const IS_PROD = process.env.NODE_ENV === 'production';
 const BASE_DOMAIN = process.env.BASE_DOMAIN || (IS_PROD ? 'example.com' : 'localhost');
 const USE_HTTPS = process.env.CADDY_HTTPS === 'true';
+const CUSTOM_DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 
 function normalizeServiceName(rawName) {
     return String(rawName || '')
@@ -19,36 +23,43 @@ function normalizeServiceName(rawName) {
         .replace(/[^a-z0-9-]/g, '-');
 }
 
-function reloadCaddy(onLog = () => {}) {
+function resolveSafeConfPath(serviceName) {
+    const confPath = path.resolve(CADDY_CONF_DIR, `${serviceName}.conf`);
+    if (!confPath.startsWith(CADDY_CONF_DIR + path.sep)) {
+        throw new Error('Invalid Caddy configuration path.');
+    }
+    return confPath;
+}
+
+async function reloadCaddy(onRaw = () => {}) {
     try {
         if (CADDY_IN_DOCKER) {
-            execFileSync('docker', [
-                'exec',
-                CADDY_CONTAINER,
-                'caddy',
-                'reload',
-                '--config',
-                CADDYFILE_PATH
-            ], { stdio: 'pipe' });
+            await execFileAsync(
+                'docker',
+                ['exec', CADDY_CONTAINER, 'caddy', 'reload', '--config', CADDYFILE_PATH],
+                { timeout: 15000 }
+            );
         } else {
-            execFileSync('caddy', [
-                'reload',
-                '--config',
-                CADDYFILE_PATH
-            ], { stdio: 'pipe' });
+            await execFileAsync(
+                'caddy',
+                ['reload', '--config', CADDYFILE_PATH],
+                { timeout: 15000 }
+            );
         }
     } catch (err) {
-        const stderr = err.stderr ? err.stderr.toString().trim() : err.message;
+        const stderr = err.stderr ? String(err.stderr).trim() : err.message;
         const target = CADDY_IN_DOCKER ? CADDY_CONTAINER : 'host OS';
-        onLog(`⚠️ Gabim gjatë reload-it të Caddy (${target}): ${stderr}`);
-        throw new Error(`Caddy reload dështoi: ${stderr}`);
+        onRaw(`Caddy reload error (${target}): ${stderr}`);
+        const wrapped = new Error(`Caddy reload failed: ${stderr}`);
+        wrapped.rawOutput = stderr;
+        throw wrapped;
     }
 }
 
 function buildServiceDomains(serviceName, networking = {}) {
     const domains = [];
-
     const subdomainEnabled = networking?.enableSubdomain !== false;
+
     if (subdomainEnabled) {
         const host = `${serviceName}.${BASE_DOMAIN}`;
         if (!IS_PROD || BASE_DOMAIN === 'localhost') {
@@ -59,20 +70,24 @@ function buildServiceDomains(serviceName, networking = {}) {
     }
 
     if (networking?.customDomain && String(networking.customDomain).trim()) {
-        domains.push(String(networking.customDomain).trim());
+        const cleanDomain = String(networking.customDomain).trim().toLowerCase();
+        if (!CUSTOM_DOMAIN_REGEX.test(cleanDomain)) {
+            throw new Error('Invalid custom domain format.');
+        }
+        domains.push(USE_HTTPS ? `https://${cleanDomain}` : `http://${cleanDomain}`);
     }
 
     return domains;
 }
 
-function applyCaddyRoute(config, hostPort, onLog = () => {}) {
+async function applyCaddyRoute(config, hostPort, onRaw = () => {}) {
     const serviceName = normalizeServiceName(config?.general?.name);
     if (!serviceName) {
-        throw new Error('Mungon emri i shërbimit (config.general.name) për Caddy.');
+        throw new Error('Missing service name for Caddy configuration.');
     }
 
     if (!CADDY_ENABLED) {
-        onLog(`Caddy i çaktivizuar. Shërbimi ${serviceName} në portën lokale ${hostPort}.`);
+        onRaw(`Caddy is disabled. Service ${serviceName} listening locally on port ${hostPort}.`);
         return { applied: false };
     }
 
@@ -81,10 +96,10 @@ function applyCaddyRoute(config, hostPort, onLog = () => {}) {
     const internalPort = Number(networking.internalPort || 3000);
 
     if (!CADDY_IN_DOCKER && !hostPort) {
-        throw new Error(`Mungon hostPort dinamik për shërbimin ${serviceName}.`);
+        throw new Error(`Missing host port for service ${serviceName}.`);
     }
 
-    fs.mkdirSync(CADDY_CONF_DIR, { recursive: true });
+    await fs.promises.mkdir(CADDY_CONF_DIR, { recursive: true });
 
     const domains = buildServiceDomains(serviceName, networking);
     if (domains.length === 0) {
@@ -99,17 +114,33 @@ function applyCaddyRoute(config, hostPort, onLog = () => {}) {
         ? 'respond "503 Service Temporarily Under Maintenance" 503'
         : `reverse_proxy ${upstreamTarget}`;
 
-    const caddyBlock = `# Auto-generated by Mini-PaaS for ${serviceName} (upstream: ${upstreamTarget}, hostPort: ${hostPort})
+    const caddyBlock = `# Auto-generated by Mini-PaaS for ${serviceName}
 ${domains.join(', ')} {
     ${handlerBlock}
 }
 `;
 
-    const confPath = path.join(CADDY_CONF_DIR, `${serviceName}.conf`);
-    fs.writeFileSync(confPath, caddyBlock, 'utf8');
+    const confPath = resolveSafeConfPath(serviceName);
+    let previousContent = null;
+    try {
+        previousContent = await fs.promises.readFile(confPath, 'utf8');
+    } catch (_) {}
 
-    reloadCaddy(onLog);
-    onLog(`Caddy u përditësua (${confPath} -> ${upstreamTarget}) për: ${domains.join(', ')}`);
+    await fs.promises.writeFile(confPath, caddyBlock, 'utf8');
+
+    try {
+        await reloadCaddy(onRaw);
+    } catch (err) {
+        // Roll back to previous config so Caddy never gets stuck with a broken file
+        if (previousContent !== null) {
+            await fs.promises.writeFile(confPath, previousContent, 'utf8').catch(() => {});
+        } else {
+            await fs.promises.unlink(confPath).catch(() => {});
+        }
+        throw err;
+    }
+
+    onRaw(`Caddy updated (${confPath} -> ${upstreamTarget}) for: ${domains.join(', ')}`);
 
     return {
         applied: true,
@@ -119,16 +150,20 @@ ${domains.join(', ')} {
     };
 }
 
-function removeCaddyRoute(rawServiceName, onLog = () => {}) {
+async function removeCaddyRoute(rawServiceName, onRaw = () => {}) {
     if (!CADDY_ENABLED) return;
     const serviceName = normalizeServiceName(rawServiceName);
     if (!serviceName) return;
 
-    const confPath = path.join(CADDY_CONF_DIR, `${serviceName}.conf`);
-    if (fs.existsSync(confPath)) {
-        fs.unlinkSync(confPath);
-        reloadCaddy(onLog);
-        onLog(`U hoq rregulli i Caddy për ${serviceName}.`);
+    const confPath = resolveSafeConfPath(serviceName);
+    try {
+        await fs.promises.unlink(confPath);
+        await reloadCaddy(onRaw);
+        onRaw(`Removed Caddy route for ${serviceName}.`);
+    } catch (err) {
+        if (err.code !== 'ENOENT') {
+            throw err;
+        }
     }
 }
 
