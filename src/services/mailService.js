@@ -32,22 +32,22 @@ async function sendVerificationCodeEmail(toEmail, code) {
             body: JSON.stringify({
                 from: cfg.from,
                 to: [toEmail],
-                subject: 'Mini-PaaS — Your 6-Digit Verification Code',
-                text: [
-                    'Your Mini-PaaS email verification code is:',
-                    '',
-                    code,
-                    '',
-                    'This code expires in 10 minutes. If you did not request this, ignore this email.'
-                ].join('\n'),
-                html: `
-                    <div style="font-family:Arial,sans-serif;line-height:1.5;color:#111;">
-                        <h2>Mini-PaaS Email Verification</h2>
-                        <p>Use the 6-digit code below to verify your account:</p>
-                        <p style="font-size:24px;font-weight:700;letter-spacing:6px;margin:16px 0;">${code}</p>
-                        <p style="color:#555;font-size:13px;">This code expires in 10 minutes.</p>
-                    </div>
-                `
+subject: 'HostShell — Your 6-Digit Verification Code',
+text: [
+    'Your HostShell email verification code is:',
+    '',
+    code,
+    '',
+    'This code expires in 10 minutes. If you did not request this, ignore this email.'
+].join('\n'),
+html: `
+    <div style="font-family:Arial,sans-serif;line-height:1.5;color:#111;">
+        <h2>HostShell Email Verification</h2>
+        <p>Use the 6-digit code below to verify your account:</p>
+        <p style="font-size:24px;font-weight:700;letter-spacing:6px;margin:16px 0;">${code}</p>
+        <p style="color:#555;font-size:13px;">This code expires in 10 minutes.</p>
+    </div>
+`
             })
         });
 
