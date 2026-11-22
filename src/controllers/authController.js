@@ -1,0 +1,273 @@
+const {
+    createUnverifiedUser,
+    getUserByEmail,
+    setUserOtp,
+    incrementUserOtpAttempts,
+    markUserEmailVerified
+} = require('../services/dbService');
+const {
+    SESSION_COOKIE_NAME,
+    OTP_MAX_ATTEMPTS,
+    OTP_RESEND_COOLDOWN_SECONDS,
+    hashPassword,
+    verifyPassword,
+    generateSixDigitCode,
+    hashOtpCode,
+    verifyOtpCode,
+    getOtpExpiryIso,
+    hasValidEmailDomainMx,
+    createSession,
+    resolveSessionUser,
+    revokeSession,
+    parseCookies,
+    buildSessionCookie,
+    buildClearSessionCookie
+} = require('../services/authService');
+const { sendVerificationCodeEmail } = require('../services/mailService');
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function normalizeEmail(raw) {
+    return String(raw || '').trim().toLowerCase();
+}
+
+function getSecondsSince(isoString) {
+    if (!isoString) return Infinity;
+    const ts = Date.parse(isoString);
+    if (Number.isNaN(ts)) return Infinity;
+    return Math.floor((Date.now() - ts) / 1000);
+}
+
+async function register(req, res, next) {
+    try {
+        if (process.env.ALLOW_REGISTRATION === 'false') {
+            return res.status(403).json({
+                success: false,
+                error: 'New account registration is disabled on this server.'
+            });
+        }
+
+        const email = normalizeEmail(req.body?.email);
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+        if (!email || email.length > 254 || !EMAIL_REGEX.test(email)) {
+            return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+        }
+
+        if (password.length < 8 || password.length > 128) {
+            return res.status(400).json({
+                success: false,
+                error: 'Password must be between 8 and 128 characters.'
+            });
+        }
+
+        const existing = getUserByEmail(email);
+        if (existing) {
+            return res.status(409).json({
+                success: false,
+                error: 'An account with this email already exists.'
+            });
+        }
+
+        const mxOk = await hasValidEmailDomainMx(email);
+        if (!mxOk) {
+            return res.status(400).json({
+                success: false,
+                error: 'Email domain cannot receive mail. Please use a valid email address.'
+            });
+        }
+
+        const code = generateSixDigitCode();
+        const codeHash = hashOtpCode(email, code);
+        const expiresAt = getOtpExpiryIso();
+        const sentAt = new Date().toISOString();
+        const passwordHash = hashPassword(password);
+
+        createUnverifiedUser(email, passwordHash, codeHash, expiresAt, sentAt);
+        await sendVerificationCodeEmail(email, code);
+
+        return res.status(202).json({
+            success: true,
+            requiresVerification: true,
+            email,
+            message: 'Account created. Enter the 6-digit verification code sent to your email.'
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
+async function verifyEmail(req, res, next) {
+    try {
+        const email = normalizeEmail(req.body?.email);
+        const code = String(req.body?.code || '').trim();
+
+        if (!email || !EMAIL_REGEX.test(email)) {
+            return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+        }
+
+        if (!/^\d{6}$/.test(code)) {
+            return res.status(400).json({ success: false, error: 'Verification code must be 6 digits.' });
+        }
+
+        const user = getUserByEmail(email);
+        if (!user) {
+            return res.status(400).json({ success: false, error: 'Invalid email or verification code.' });
+        }
+
+        if (user.email_verified === 1) {
+            const { rawToken } = createSession(user.id);
+            res.setHeader('Set-Cookie', buildSessionCookie(rawToken, req));
+            return res.json({
+                success: true,
+                user: { id: user.id, email: user.email }
+            });
+        }
+
+        if (!user.otp_code_hash || !user.otp_expires_at) {
+            return res.status(400).json({
+                success: false,
+                error: 'No active verification code found. Click Resend Code to get a new one.'
+            });
+        }
+
+        if (Date.parse(user.otp_expires_at) <= Date.now()) {
+            return res.status(400).json({
+                success: false,
+                error: 'Verification code has expired. Click Resend Code to request a new code.'
+            });
+        }
+
+        if (user.otp_attempts >= OTP_MAX_ATTEMPTS) {
+            return res.status(429).json({
+                success: false,
+                error: 'Too many invalid attempts. Click Resend Code to generate a fresh code.'
+            });
+        }
+
+        const isValid = verifyOtpCode(email, code, user.otp_code_hash);
+        if (!isValid) {
+            incrementUserOtpAttempts(user.id);
+            return res.status(400).json({
+                success: false,
+                error: 'Invalid 6-digit verification code.'
+            });
+        }
+
+        markUserEmailVerified(user.id);
+        const { rawToken } = createSession(user.id);
+        res.setHeader('Set-Cookie', buildSessionCookie(rawToken, req));
+
+        return res.json({
+            success: true,
+            user: { id: user.id, email: user.email }
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
+async function resendCode(req, res, next) {
+    try {
+        const email = normalizeEmail(req.body?.email);
+        if (!email || !EMAIL_REGEX.test(email)) {
+            return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+        }
+
+        const user = getUserByEmail(email);
+        if (!user) {
+            return res.status(404).json({ success: false, error: 'Account not found.' });
+        }
+
+        if (user.email_verified === 1) {
+            return res.status(400).json({ success: false, error: 'This email is already verified.' });
+        }
+
+        const elapsed = getSecondsSince(user.otp_last_sent_at);
+        if (elapsed < OTP_RESEND_COOLDOWN_SECONDS) {
+            const waitSec = OTP_RESEND_COOLDOWN_SECONDS - elapsed;
+            return res.status(429).json({
+                success: false,
+                error: `Please wait ${waitSec}s before requesting another code.`
+            });
+        }
+
+        const code = generateSixDigitCode();
+        const codeHash = hashOtpCode(email, code);
+        const expiresAt = getOtpExpiryIso();
+        const sentAt = new Date().toISOString();
+
+        setUserOtp(user.id, codeHash, expiresAt, sentAt);
+        await sendVerificationCodeEmail(email, code);
+
+        return res.json({
+            success: true,
+            message: 'A new 6-digit verification code has been sent.'
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
+async function login(req, res, next) {
+    try {
+        const email = normalizeEmail(req.body?.email);
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+        if (!email || !password || password.length > 128) {
+            return res.status(400).json({ success: false, error: 'Email and password are required.' });
+        }
+
+        const user = getUserByEmail(email);
+        if (!user || !verifyPassword(password, user.hash)) {
+            return res.status(401).json({ success: false, error: 'Invalid email or password.' });
+        }
+
+        if (user.email_verified !== 1) {
+            if (getSecondsSince(user.otp_last_sent_at) >= OTP_RESEND_COOLDOWN_SECONDS) {
+                const code = generateSixDigitCode();
+                const codeHash = hashOtpCode(email, code);
+                const expiresAt = getOtpExpiryIso();
+                const sentAt = new Date().toISOString();
+                setUserOtp(user.id, codeHash, expiresAt, sentAt);
+                await sendVerificationCodeEmail(email, code);
+            }
+
+            return res.status(403).json({
+                success: false,
+                requiresVerification: true,
+                email: user.email,
+                error: 'Email is not verified yet. Enter the 6-digit code sent to your inbox.'
+            });
+        }
+
+        const { rawToken } = createSession(user.id);
+        res.setHeader('Set-Cookie', buildSessionCookie(rawToken, req));
+
+        return res.json({
+            success: true,
+            user: { id: user.id, email: user.email }
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
+function logout(req, res) {
+    const cookies = parseCookies(req.headers.cookie);
+    const token = cookies[SESSION_COOKIE_NAME];
+    revokeSession(token);
+    res.setHeader('Set-Cookie', buildClearSessionCookie(req));
+    return res.json({ success: true, message: 'Signed out successfully.' });
+}
+
+function me(req, res) {
+    const cookies = parseCookies(req.headers.cookie);
+    const user = resolveSessionUser(cookies[SESSION_COOKIE_NAME]);
+    if (!user) {
+        return res.status(401).json({ success: false, authenticated: false });
+    }
+    return res.json({ success: true, authenticated: true, user });
+}
+
+module.exports = { register, verifyEmail, resendCode, login, logout, me };

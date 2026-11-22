@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { requireAuth } = require('../middlewares/authMiddleware');
 const { validateServicePayload, validateServiceNameParam } = require('../middlewares/validateService');
 const {
     systemStatus,
@@ -37,6 +38,8 @@ function createSimpleRateLimit(maxRequests, windowMs) {
 }
 
 const deployRateLimit = createSimpleRateLimit(15, 5 * 60 * 1000);
+
+router.use(requireAuth);
 
 router.get('/system/status', systemStatus);
 router.get('/services', listServices);

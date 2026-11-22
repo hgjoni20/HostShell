@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const authRoutes = require('./src/routes/authRoutes');
 const deployRoutes = require('./src/routes/deployRoutes');
 const { proxyToService } = require('./src/controllers/deployController');
 const { errorHandler } = require('./src/middlewares/errorHandler');
@@ -29,8 +30,8 @@ const allowedOrigins = (process.env.ALLOWED_ORIGIN || '')
     .filter(Boolean);
 
 app.use(cors({
+    credentials: true,
     origin(origin, callback) {
-        // Allow same-origin / non-browser clients (no Origin header)
         if (!origin) return callback(null, true);
         if (allowedOrigins.length > 0 && allowedOrigins.includes(origin)) {
             return callback(null, true);
@@ -41,6 +42,7 @@ app.use(cors({
 
 app.use(express.json({ limit: '512kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+app.use('/api/auth', authRoutes);
 app.use('/api', deployRoutes);
 
 app.use(errorHandler);

@@ -21,10 +21,11 @@ const {
 const {
     prepareDeploymentAtomic,
     updateProjectDeployResult,
-    getAllProjects,
+    getProjectsByUser,
     getProjectByName,
+    getProjectByNameForUser,
     updateProjectStatus,
-    deleteProjectByName
+    deleteProjectByNameForUser
 } = require('../services/dbService');
 const { verifyAllContainers } = require('../services/healthService');
 const { createBuildLogger, classifyError } = require('../services/buildLogger');
@@ -57,16 +58,13 @@ async function systemStatus(req, res) {
     const docker = await checkDockerHealth();
     res.json({
         success: true,
-        docker: { ok: docker.ok, version: docker.version || null },
-        caddyEnabled: CADDY_ENABLED,
-        caddyInDocker: CADDY_IN_DOCKER,
-        baseDomain: BASE_DOMAIN
+        docker: { ok: docker.ok }
     });
 }
 
 async function listServices(req, res, next) {
     try {
-        res.json({ success: true, services: getAllProjects() });
+        res.json({ success: true, services: getProjectsByUser(req.user.id) });
     } catch (err) {
         next(err);
     }
@@ -159,6 +157,7 @@ async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
 async function createOrDeployService(req, res, next) {
     const config = req.body;
     const serviceName = config.general.name;
+    const userId = req.user.id;
 
     if (activeDeploys.has(serviceName)) {
         return res.status(409).json({
@@ -173,26 +172,30 @@ async function createOrDeployService(req, res, next) {
         const url = buildPrimaryServiceUrl(serviceName, config.networking);
         const now = new Date().toISOString();
 
-        const { hostPort, dbRecord, existed } = prepareDeploymentAtomic(serviceName, (allocatedPort) => ({
-            id: `srv-${Date.now().toString(36)}`,
-            user_id: 1,
-            name: serviceName,
-            repo_url: config.build.repoUrl,
-            branch: config.build.branch || 'main',
-            dockerfile_path: '',
-            env_json: JSON.stringify(config.environment || {}),
-            container_port: Number(config.networking.internalPort),
-            host_port: allocatedPort,
-            url,
-            compute_plan: config.general.computePlan || 'standard',
-            maintenance_mode: config.operations?.maintenanceMode ? 1 : 0,
-            container_id: null,
-            status: 'building',
-            config_json: JSON.stringify(config),
-            build_logs: '',
-            last_error: null,
-            updated_at: now
-        }));
+        const { hostPort, dbRecord, existed } = prepareDeploymentAtomic(
+            serviceName,
+            userId,
+            (allocatedPort) => ({
+                id: `srv-${Date.now().toString(36)}`,
+                user_id: userId,
+                name: serviceName,
+                repo_url: config.build.repoUrl,
+                branch: config.build.branch || 'main',
+                dockerfile_path: '',
+                env_json: JSON.stringify(config.environment || {}),
+                container_port: Number(config.networking.internalPort),
+                host_port: allocatedPort,
+                url,
+                compute_plan: config.general.computePlan || 'standard',
+                maintenance_mode: config.operations?.maintenanceMode ? 1 : 0,
+                container_id: null,
+                status: 'building',
+                config_json: JSON.stringify(config),
+                build_logs: '',
+                last_error: null,
+                updated_at: now
+            })
+        );
 
         setImmediate(() => runDeployPipeline(serviceName, config, hostPort, existed));
 
@@ -204,7 +207,6 @@ async function createOrDeployService(req, res, next) {
                 status: 'building',
                 url,
                 previewUrl: `/preview/${serviceName}/`,
-                hostPort,
                 updatedAt: now
             }
         });
@@ -217,7 +219,7 @@ async function createOrDeployService(req, res, next) {
 async function restartService(req, res, next) {
     const { name } = req.params;
     try {
-        const project = getProjectByName(name);
+        const project = getProjectByNameForUser(name, req.user.id);
         if (!project) {
             return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
         }
@@ -232,6 +234,11 @@ async function restartService(req, res, next) {
 async function deleteService(req, res, next) {
     const { name } = req.params;
     try {
+        const project = getProjectByNameForUser(name, req.user.id);
+        if (!project) {
+            return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
+        }
+
         if (activeDeploys.has(name)) {
             return res.status(409).json({
                 success: false,
@@ -239,14 +246,9 @@ async function deleteService(req, res, next) {
             });
         }
 
-        const project = getProjectByName(name);
-        if (!project) {
-            return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
-        }
-
         await removeContainer(name);
         await removeCaddyRoute(name);
-        deleteProjectByName(name);
+        deleteProjectByNameForUser(name, req.user.id);
 
         const buildDir = resolveSafeBuildDir(name);
         await fs.promises.rm(buildDir, { recursive: true, force: true });
@@ -260,7 +262,7 @@ async function deleteService(req, res, next) {
 async function fetchBuildLogs(req, res, next) {
     const { name } = req.params;
     try {
-        const project = getProjectByName(name);
+        const project = getProjectByNameForUser(name, req.user.id);
         if (!project) {
             return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
         }
@@ -278,7 +280,7 @@ async function fetchBuildLogs(req, res, next) {
 async function fetchLogs(req, res, next) {
     const { name } = req.params;
     try {
-        const project = getProjectByName(name);
+        const project = getProjectByNameForUser(name, req.user.id);
         if (!project) {
             return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
         }
@@ -295,7 +297,11 @@ async function fetchLogs(req, res, next) {
 async function checkContainersEndpoint(req, res, next) {
     try {
         const report = await verifyAllContainers();
-        res.json({ success: true, report });
+        const ownedNames = new Set(getProjectsByUser(req.user.id).map((p) => p.general?.name));
+        res.json({
+            success: true,
+            report: report.filter((item) => ownedNames.has(item.name))
+        });
     } catch (err) {
         next(err);
     }

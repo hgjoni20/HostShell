@@ -4,13 +4,40 @@ document.addEventListener('DOMContentLoaded', () => {
     const REL_PATH_REGEX = /^[a-zA-Z0-9._/-]{1,200}$/;
     const DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
     const ENV_KEY_REGEX = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+    const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
     // Header & Views
     const headerTitle = document.getElementById('headerTitle');
     const engineStatusPill = document.getElementById('engineStatusPill');
     const engineStatusText = document.getElementById('engineStatusText');
+    const userAccountBar = document.getElementById('userAccountBar');
+    const userEmailLabel = document.getElementById('userEmailLabel');
+    const logoutBtn = document.getElementById('logoutBtn');
+    const authView = document.getElementById('authView');
     const workspaceView = document.getElementById('workspaceView');
     const projectDetailView = document.getElementById('projectDetailView');
+
+    // Auth & OTP Elements
+    const authTabs = document.getElementById('authTabs');
+    const tabSignIn = document.getElementById('tabSignIn');
+    const tabRegister = document.getElementById('tabRegister');
+    const authForm = document.getElementById('authForm');
+    const authEmailInput = document.getElementById('authEmail');
+    const authPasswordInput = document.getElementById('authPassword');
+    const confirmPasswordGroup = document.getElementById('confirmPasswordGroup');
+    const authPasswordConfirmInput = document.getElementById('authPasswordConfirm');
+    const authFeedback = document.getElementById('authFeedback');
+    const authSubmitBtn = document.getElementById('authSubmitBtn');
+
+    const otpBox = document.getElementById('otpBox');
+    const otpEmailDisplay = document.getElementById('otpEmailDisplay');
+    const otpForm = document.getElementById('otpForm');
+    const otpCodeInput = document.getElementById('otpCodeInput');
+    const errOtpCode = document.getElementById('err-otpCode');
+    const otpFeedback = document.getElementById('otpFeedback');
+    const otpVerifyBtn = document.getElementById('otpVerifyBtn');
+    const resendOtpBtn = document.getElementById('resendOtpBtn');
+    const backToLoginBtn = document.getElementById('backToLoginBtn');
 
     // Workspace Projects
     const projectsGridEl = document.getElementById('projectsGrid');
@@ -80,6 +107,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const errDeleteConfirm = document.getElementById('err-deleteConfirm');
 
     // Application State
+    let currentUser = null;
+    let authMode = 'login'; // 'login' | 'register'
+    let pendingVerificationEmail = '';
+    let pollTimer = null;
     let cachedProjects = [];
     let activeBottomProject = null;
     let activeDetailProject = null;
@@ -121,6 +152,14 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         const text = await res.text().catch(() => '');
         return { error: text.trim() || `Request failed with HTTP ${res.status}.` };
+    }
+
+    function handleUnauthorized(res) {
+        if (res.status === 401) {
+            showAuthGate('Session expired. Please sign in again.');
+            return true;
+        }
+        return false;
     }
 
     function renderPipelineLogs(terminalEl, rawLogs, status) {
@@ -375,7 +414,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // System Status
     async function fetchSystemStatus() {
         try {
-            const res = await fetch('/api/system/status');
+            const res = await fetch('/api/system/status', { credentials: 'same-origin' });
+            if (handleUnauthorized(res)) return;
             const data = await parseJsonSafe(res);
             if (res.ok && data.docker?.ok) {
                 engineStatusPill.classList.remove('error');
@@ -420,7 +460,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function fetchProjects() {
         try {
-            const res = await fetch('/api/services');
+            const res = await fetch('/api/services', { credentials: 'same-origin' });
+            if (handleUnauthorized(res)) return;
             const data = await parseJsonSafe(res);
             if (!res.ok) {
                 projectsGridEl.innerHTML = `<p class="field-error">${escapeHtml(data.error || 'Failed to load projects.')}</p>`;
@@ -525,7 +566,8 @@ document.addEventListener('DOMContentLoaded', () => {
             : `/api/services/${encodeURIComponent(activeDetailProject)}/logs`;
 
         try {
-            const res = await fetch(endpoint);
+            const res = await fetch(endpoint, { credentials: 'same-origin' });
+            if (handleUnauthorized(res)) return;
             const data = await parseJsonSafe(res);
             if (!res.ok) {
                 renderPlainLogs(detailLogsTerminal, data.error || 'Failed to load logs.');
@@ -546,7 +588,10 @@ document.addEventListener('DOMContentLoaded', () => {
     async function fetchBottomBuildLogs() {
         if (!activeBottomProject || bottomBuildConsole.classList.contains('hidden')) return;
         try {
-            const res = await fetch(`/api/services/${encodeURIComponent(activeBottomProject)}/build-logs`);
+            const res = await fetch(`/api/services/${encodeURIComponent(activeBottomProject)}/build-logs`, {
+                credentials: 'same-origin'
+            });
+            if (handleUnauthorized(res)) return;
             const data = await parseJsonSafe(res);
             if (!res.ok) {
                 renderPlainLogs(bottomBuildTerminal, data.error || 'Unable to read build logs.');
@@ -627,8 +672,10 @@ document.addEventListener('DOMContentLoaded', () => {
         detailRestartFeedback.textContent = 'Restarting instance...';
         try {
             const res = await fetch(`/api/services/${encodeURIComponent(activeDetailProject)}/restart`, {
-                method: 'POST'
+                method: 'POST',
+                credentials: 'same-origin'
             });
+            if (handleUnauthorized(res)) return;
             const data = await parseJsonSafe(res);
             detailRestartFeedback.textContent = res.ok
                 ? (data.message || 'Instance restarted successfully.')
@@ -648,7 +695,8 @@ document.addEventListener('DOMContentLoaded', () => {
         detailDbFeedback.textContent = 'Checking for database backup...';
         try {
             const url = `/api/services/${encodeURIComponent(activeDetailProject)}/database/download`;
-            const res = await fetch(url);
+            const res = await fetch(url, { credentials: 'same-origin' });
+            if (handleUnauthorized(res)) return;
             if (!res.ok) {
                 const data = await parseJsonSafe(res);
                 detailDbFeedback.textContent = res.status === 404
@@ -689,8 +737,10 @@ document.addEventListener('DOMContentLoaded', () => {
         errDeleteConfirm.textContent = '';
         try {
             const res = await fetch(`/api/services/${encodeURIComponent(activeDetailProject)}`, {
-                method: 'DELETE'
+                method: 'DELETE',
+                credentials: 'same-origin'
             });
+            if (handleUnauthorized(res)) return;
             const data = await parseJsonSafe(res);
             if (!res.ok) {
                 errDeleteConfirm.textContent = data.error || 'Failed to delete project.';
@@ -865,9 +915,11 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const res = await fetch('/api/services/deploy', {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(result.payload)
             });
+            if (handleUnauthorized(res)) return;
             const data = await parseJsonSafe(res);
 
             if (!res.ok) {
@@ -909,19 +961,395 @@ document.addEventListener('DOMContentLoaded', () => {
         }, 0);
     });
 
-    // Init & Background Polling
-    updateRoutePreview();
-    syncWorkloadModeUI();
-    fetchSystemStatus();
-    fetchProjects();
+    // --- Authentication & 6-Digit Email Verification Flow ---
+    function setAuthFieldError(fieldId, msg) {
+        const wrapEl = document.getElementById(`wrap-${fieldId}`);
+        const inputEl = document.getElementById(fieldId);
+        const errEl = document.getElementById(`err-${fieldId}`);
+        const hasErr = Boolean(msg);
 
-    setInterval(async () => {
-        if (activeDetailProject) {
-            await fetchProjects();
-            await fetchDetailLogs();
-        } else {
-            await fetchProjects();
-            await fetchBottomBuildLogs();
+        if (wrapEl) {
+            wrapEl.classList.toggle('input-invalid', hasErr);
+        } else if (inputEl) {
+            inputEl.classList.toggle('input-invalid', hasErr);
         }
-    }, 2500);
+        if (errEl) {
+            errEl.textContent = msg || '';
+        }
+    }
+
+    function clearAuthFieldErrors() {
+        setAuthFieldError('authEmail', '');
+        setAuthFieldError('authPassword', '');
+        setAuthFieldError('authPasswordConfirm', '');
+    }
+
+    function showAuthError(msg) {
+        authFeedback.textContent = msg;
+        authFeedback.classList.remove('hidden');
+    }
+
+    function clearAuthError() {
+        authFeedback.textContent = '';
+        authFeedback.classList.add('hidden');
+    }
+
+    function showOtpNotice(msg, isError = true) {
+        otpFeedback.textContent = msg;
+        otpFeedback.className = `feedback-banner ${isError ? 'err' : 'ok'}`;
+    }
+
+    function clearOtpNotice() {
+        otpFeedback.textContent = '';
+        otpFeedback.className = 'feedback-banner hidden';
+    }
+
+    function resetPasswordVisibility() {
+        document.querySelectorAll('.btn-toggle-secret[data-target-password]').forEach((btn) => {
+            const targetId = btn.dataset.targetPassword;
+            const input = document.getElementById(targetId);
+            if (input) input.type = 'password';
+            btn.textContent = 'Show';
+            btn.setAttribute('aria-label', 'Show password');
+        });
+    }
+
+    function setAuthMode(mode) {
+        authMode = mode;
+        const isLogin = mode === 'login';
+        tabSignIn.classList.toggle('active', isLogin);
+        tabRegister.classList.toggle('active', !isLogin);
+        confirmPasswordGroup.classList.toggle('hidden', isLogin);
+        authPasswordConfirmInput.required = !isLogin;
+        authPasswordConfirmInput.value = '';
+        authSubmitBtn.textContent = isLogin ? 'Sign In' : 'Create Account';
+        authPasswordInput.setAttribute('autocomplete', isLogin ? 'current-password' : 'new-password');
+        clearAuthFieldErrors();
+        clearAuthError();
+    }
+
+    function openOtpStep(email, notice = '') {
+        pendingVerificationEmail = email;
+        otpEmailDisplay.textContent = email;
+        otpCodeInput.value = '';
+        errOtpCode.textContent = '';
+        clearOtpNotice();
+
+        authTabs.classList.add('hidden');
+        authForm.classList.add('hidden');
+        otpBox.classList.remove('hidden');
+        if (notice) {
+            showOtpNotice(notice, false);
+        }
+        otpCodeInput.focus();
+    }
+
+    function closeOtpStepToLogin() {
+        pendingVerificationEmail = '';
+        otpCodeInput.value = '';
+        errOtpCode.textContent = '';
+        clearOtpNotice();
+        otpBox.classList.add('hidden');
+        authTabs.classList.remove('hidden');
+        authForm.classList.remove('hidden');
+        setAuthMode('login');
+    }
+
+    function showAuthGate(message = '') {
+        currentUser = null;
+        pendingVerificationEmail = '';
+        if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+        activeDetailProject = null;
+        activeBottomProject = null;
+        cachedProjects = [];
+
+        projectsGridEl.innerHTML = '';
+        detailLogsTerminal.textContent = '';
+        bottomBuildTerminal.textContent = '';
+        delete detailLogsTerminal.dataset.renderKey;
+        delete detailLogsTerminal.dataset.rawLogs;
+        delete bottomBuildTerminal.dataset.renderKey;
+        delete bottomBuildTerminal.dataset.rawLogs;
+        authPasswordInput.value = '';
+        authPasswordConfirmInput.value = '';
+        otpCodeInput.value = '';
+        resetPasswordVisibility();
+        hideFeedback();
+        clearOtpNotice();
+
+        headerTitle.textContent = 'Sign In';
+        userEmailLabel.textContent = '';
+        userAccountBar.classList.add('hidden');
+        engineStatusPill.classList.add('hidden');
+        workspaceView.classList.add('hidden');
+        projectDetailView.classList.add('hidden');
+        bottomBuildConsole.classList.add('hidden');
+        otpBox.classList.add('hidden');
+        authTabs.classList.remove('hidden');
+        authForm.classList.remove('hidden');
+        authView.classList.remove('hidden');
+
+        if (message) {
+            showAuthError(message);
+        } else {
+            clearAuthError();
+        }
+    }
+
+    async function enterWorkspace(user) {
+        currentUser = user;
+        userEmailLabel.textContent = user.email;
+        headerTitle.textContent = 'Deployment Workspace';
+
+        authView.classList.add('hidden');
+        projectDetailView.classList.add('hidden');
+        workspaceView.classList.remove('hidden');
+        userAccountBar.classList.remove('hidden');
+        engineStatusPill.classList.remove('hidden');
+
+        updateRoutePreview();
+        syncWorkloadModeUI();
+        await fetchSystemStatus();
+        await fetchProjects();
+
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(async () => {
+            if (!currentUser) return;
+            if (activeDetailProject) {
+                await fetchProjects();
+                await fetchDetailLogs();
+            } else {
+                await fetchProjects();
+                await fetchBottomBuildLogs();
+            }
+        }, 2500);
+    }
+
+    async function checkAuthOnLoad() {
+        try {
+            const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+            if (!res.ok) {
+                showAuthGate();
+                return;
+            }
+            const data = await parseJsonSafe(res);
+            if (data.authenticated && data.user) {
+                await enterWorkspace(data.user);
+            } else {
+                showAuthGate();
+            }
+        } catch (_) {
+            showAuthGate('Unable to reach server.');
+        }
+    }
+
+    authForm.addEventListener('click', (e) => {
+        const btn = e.target.closest('.btn-toggle-secret[data-target-password]');
+        if (!btn) return;
+        const input = document.getElementById(btn.dataset.targetPassword);
+        if (!input) return;
+
+        const reveal = input.type === 'password';
+        input.type = reveal ? 'text' : 'password';
+        btn.textContent = reveal ? 'Hide' : 'Show';
+        btn.setAttribute('aria-label', reveal ? 'Hide password' : 'Show password');
+    });
+
+    tabSignIn.addEventListener('click', () => setAuthMode('login'));
+    tabRegister.addEventListener('click', () => setAuthMode('register'));
+
+    authEmailInput.addEventListener('input', () => {
+        setAuthFieldError('authEmail', '');
+        clearAuthError();
+    });
+
+    authPasswordInput.addEventListener('input', () => {
+        setAuthFieldError('authPassword', '');
+        if (authMode === 'register' && authPasswordConfirmInput.value) {
+            if (authPasswordInput.value !== authPasswordConfirmInput.value) {
+                setAuthFieldError('authPasswordConfirm', 'Passwords do not match.');
+            } else {
+                setAuthFieldError('authPasswordConfirm', '');
+            }
+        }
+        clearAuthError();
+    });
+
+    authPasswordConfirmInput.addEventListener('input', () => {
+        if (authPasswordConfirmInput.value && authPasswordInput.value !== authPasswordConfirmInput.value) {
+            setAuthFieldError('authPasswordConfirm', 'Passwords do not match.');
+        } else {
+            setAuthFieldError('authPasswordConfirm', '');
+        }
+        clearAuthError();
+    });
+
+    authForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        clearAuthFieldErrors();
+        clearAuthError();
+
+        const email = authEmailInput.value.trim().toLowerCase();
+        const password = authPasswordInput.value;
+        const confirmPassword = authPasswordConfirmInput.value;
+        let hasError = false;
+
+        if (!email || !EMAIL_REGEX.test(email)) {
+            setAuthFieldError('authEmail', 'Please enter a valid email address.');
+            hasError = true;
+        }
+
+        if (!password) {
+            setAuthFieldError('authPassword', 'Password is required.');
+            hasError = true;
+        } else if (authMode === 'register' && (password.length < 8 || password.length > 128)) {
+            setAuthFieldError('authPassword', 'Password must be between 8 and 128 characters.');
+            hasError = true;
+        }
+
+        if (authMode === 'register') {
+            if (!confirmPassword) {
+                setAuthFieldError('authPasswordConfirm', 'Please confirm your password.');
+                hasError = true;
+            } else if (password !== confirmPassword) {
+                setAuthFieldError('authPasswordConfirm', 'Passwords do not match.');
+                hasError = true;
+            }
+        }
+
+        if (hasError) {
+            return;
+        }
+
+        authSubmitBtn.disabled = true;
+        authSubmitBtn.textContent = authMode === 'login' ? 'Signing in...' : 'Creating account...';
+
+        try {
+            const endpoint = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+            const res = await fetch(endpoint, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email, password })
+            });
+            const data = await parseJsonSafe(res);
+
+            if ((res.status === 202 || res.status === 403) && data.requiresVerification) {
+                authPasswordInput.value = '';
+                authPasswordConfirmInput.value = '';
+                resetPasswordVisibility();
+                openOtpStep(
+                    data.email || email,
+                    data.message || data.error || 'Enter the 6-digit verification code sent to your email.'
+                );
+                return;
+            }
+
+            if (!res.ok || !data.user) {
+                showAuthError(data.error || 'Authentication failed.');
+                return;
+            }
+
+            authPasswordInput.value = '';
+            authPasswordConfirmInput.value = '';
+            resetPasswordVisibility();
+            await enterWorkspace(data.user);
+        } catch (err) {
+            showAuthError(`Network error: ${err.message}`);
+        } finally {
+            authSubmitBtn.disabled = false;
+            authSubmitBtn.textContent = authMode === 'login' ? 'Sign In' : 'Create Account';
+        }
+    });
+
+    otpCodeInput.addEventListener('input', () => {
+        otpCodeInput.value = otpCodeInput.value.replace(/\D/g, '').slice(0, 6);
+        errOtpCode.textContent = '';
+        clearOtpNotice();
+    });
+
+    otpForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        errOtpCode.textContent = '';
+        clearOtpNotice();
+
+        const code = otpCodeInput.value.trim();
+        if (!/^\d{6}$/.test(code)) {
+            errOtpCode.textContent = 'Enter the 6-digit numeric code.';
+            return;
+        }
+
+        otpVerifyBtn.disabled = true;
+        otpVerifyBtn.textContent = 'Verifying...';
+
+        try {
+            const res = await fetch('/api/auth/verify-email', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: pendingVerificationEmail, code })
+            });
+            const data = await parseJsonSafe(res);
+
+            if (!res.ok || !data.user) {
+                showOtpNotice(data.error || 'Verification failed.', true);
+                return;
+            }
+
+            pendingVerificationEmail = '';
+            otpCodeInput.value = '';
+            otpBox.classList.add('hidden');
+            authTabs.classList.remove('hidden');
+            authForm.classList.remove('hidden');
+            resetPasswordVisibility();
+            await enterWorkspace(data.user);
+        } catch (err) {
+            showOtpNotice(`Network error: ${err.message}`, true);
+        } finally {
+            otpVerifyBtn.disabled = false;
+            otpVerifyBtn.textContent = 'Verify & Continue';
+        }
+    });
+
+    resendOtpBtn.addEventListener('click', async () => {
+        if (!pendingVerificationEmail) return;
+        resendOtpBtn.disabled = true;
+        clearOtpNotice();
+
+        try {
+            const res = await fetch('/api/auth/resend-code', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: pendingVerificationEmail })
+            });
+            const data = await parseJsonSafe(res);
+            showOtpNotice(
+                res.ok ? (data.message || 'New code sent.') : (data.error || 'Could not resend code.'),
+                !res.ok
+            );
+        } catch (err) {
+            showOtpNotice(`Network error: ${err.message}`, true);
+        } finally {
+            setTimeout(() => { resendOtpBtn.disabled = false; }, 1500);
+        }
+    });
+
+    backToLoginBtn.addEventListener('click', closeOtpStepToLogin);
+
+    logoutBtn.addEventListener('click', async () => {
+        logoutBtn.disabled = true;
+        try {
+            await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+        } finally {
+            logoutBtn.disabled = false;
+            showAuthGate();
+        }
+    });
+
+    setAuthMode('login');
+    checkAuthOnLoad();
 });
