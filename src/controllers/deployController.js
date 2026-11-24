@@ -1,5 +1,7 @@
 const fs = require('fs');
+const path = require('path');
 const http = require('http');
+const express = require('express');
 const { cloneRepository, resolveSafeBuildDir } = require('../services/gitService');
 const {
     checkDockerHealth,
@@ -13,6 +15,7 @@ const {
     applyCaddyRoute,
     removeCaddyRoute,
     normalizeServiceName,
+    resolveSafeStaticDir,
     BASE_DOMAIN,
     CADDY_ENABLED,
     CADDY_IN_DOCKER,
@@ -32,11 +35,88 @@ const { createBuildLogger, classifyError } = require('../services/buildLogger');
 const { SERVICE_NAME_REGEX } = require('../middlewares/validateService');
 
 const activeDeploys = new Set();
+const staticPreviewHandlers = new Map();
 
-function buildPrimaryServiceUrl(serviceName, networking = {}) {
+function getStaticPreviewMiddleware(serviceName) {
+    const safeName = normalizeServiceName(serviceName);
+    const staticDir = resolveSafeStaticDir(safeName);
+
+    let middleware = staticPreviewHandlers.get(safeName);
+    if (!middleware) {
+        middleware = express.static(staticDir, {
+            dotfiles: 'deny',
+            index: ['index.html'],
+            fallthrough: true
+        });
+        staticPreviewHandlers.set(safeName, middleware);
+    }
+    return middleware;
+}
+
+function resolveSafePublishDir(baseDir, publishDirectory) {
+    const rootReal = fs.realpathSync(baseDir);
+    const cleaned = String(publishDirectory || '.').trim() || '.';
+
+    if (
+        cleaned.startsWith('/') ||
+        cleaned.includes('\\') ||
+        cleaned.split('/').includes('..') ||
+        cleaned.includes('..')
+    ) {
+        throw new Error('Invalid publishDirectory path.');
+    }
+
+    const candidate = path.resolve(rootReal, cleaned);
+    if (candidate !== rootReal && !candidate.startsWith(rootReal + path.sep)) {
+        throw new Error('publishDirectory escapes build directory.');
+    }
+
+    if (!fs.existsSync(candidate)) {
+        throw new Error(`Publish directory "${cleaned}" does not exist.`);
+    }
+
+    const targetReal = fs.realpathSync(candidate);
+    if (targetReal !== rootReal && !targetReal.startsWith(rootReal + path.sep)) {
+        throw new Error('publishDirectory resolves outside build directory via symlink.');
+    }
+
+    const stat = fs.statSync(targetReal);
+    if (!stat.isDirectory()) {
+        throw new Error('publishDirectory is not a directory.');
+    }
+
+    return targetReal;
+}
+
+async function stageStaticFiles(sourceRoot, destRoot) {
+    await fs.promises.rm(destRoot, { recursive: true, force: true });
+    await fs.promises.mkdir(destRoot, { recursive: true });
+
+    async function copyRecursive(currentSrc, currentDest) {
+        const entries = await fs.promises.readdir(currentSrc, { withFileTypes: true });
+        for (const entry of entries) {
+            if (entry.isSymbolicLink()) {
+                continue;
+            }
+            const srcPath = path.join(currentSrc, entry.name);
+            const destPath = path.join(currentDest, entry.name);
+
+            if (entry.isDirectory()) {
+                await fs.promises.mkdir(destPath, { recursive: true });
+                await copyRecursive(srcPath, destPath);
+            } else if (entry.isFile()) {
+                await fs.promises.copyFile(srcPath, destPath);
+            }
+        }
+    }
+
+    await copyRecursive(sourceRoot, destRoot);
+}
+
+function buildPrimaryServiceUrl(serviceName, networking = {}, computePlan = 'standard') {
     const safeName = normalizeServiceName(serviceName);
 
-    if (!CADDY_ENABLED) {
+    if (computePlan === 'static' || !CADDY_ENABLED) {
         return `/preview/${safeName}/`;
     }
 
@@ -70,8 +150,74 @@ async function listServices(req, res, next) {
     }
 }
 
+async function runStaticDeployPipeline(serviceName, config, logger) {
+    let currentStage = 'INIT';
+    const safeName = normalizeServiceName(serviceName);
+
+    try {
+        logger.step('INIT', `Static deployment started for "${safeName}".`);
+
+        currentStage = 'CLONE';
+        const branch = config.build.branch || 'main';
+        logger.step('CLONE', `Cloning repository (branch: ${branch})...`);
+        const buildDir = await cloneRepository(
+            safeName,
+            config.build.repoUrl,
+            branch,
+            (raw) => logger.internal(raw)
+        );
+        logger.step('CLONE', 'Repository cloned successfully.');
+
+        currentStage = 'STAGE';
+        const publishRel = config.build?.publishDirectory || config.deploy?.publishDirectory || '.';
+        const publishSource = resolveSafePublishDir(buildDir, publishRel);
+        const destStaticDir = resolveSafeStaticDir(safeName);
+
+        logger.step('STAGE', `Staging static assets from "${publishRel}"...`);
+        await stageStaticFiles(publishSource, destStaticDir);
+        staticPreviewHandlers.delete(safeName);
+        logger.step('STAGE', `Static assets staged at ${destStaticDir}.`);
+
+        currentStage = 'ROUTE';
+        logger.step('ROUTE', 'Configuring static file serving route...');
+        await applyCaddyRoute(config, null, (raw) => logger.internal(raw));
+        const liveUrl = buildPrimaryServiceUrl(safeName, config.networking, 'static');
+        logger.step('ROUTE', `Static service live at ${liveUrl}.`);
+
+        const finalStatus = config.operations?.maintenanceMode ? 'maintenance' : 'live';
+        updateProjectDeployResult(safeName, {
+            status: finalStatus,
+            containerId: null,
+            dockerfilePath: '',
+            lastError: null
+        });
+
+        logger.step('DONE', `Static deployment completed. Service is ${finalStatus.toUpperCase()}.`);
+    } catch (err) {
+        const rawDetail = err.rawOutput || err.message;
+        const publicReason = classifyError(currentStage, rawDetail);
+        logger.fail(currentStage, publicReason, rawDetail);
+
+        updateProjectDeployResult(safeName, {
+            status: 'failed',
+            lastError: `[${currentStage}] ${publicReason}`
+        });
+    }
+}
+
 async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
     const logger = createBuildLogger(serviceName);
+    const computePlan = config?.general?.computePlan || 'standard';
+
+    if (computePlan === 'static') {
+        try {
+            await runStaticDeployPipeline(serviceName, config, logger);
+        } finally {
+            activeDeploys.delete(serviceName);
+        }
+        return;
+    }
+
     let currentStage = 'INIT';
 
     try {
@@ -112,7 +258,7 @@ async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
         currentStage = 'ROUTE';
         logger.step('ROUTE', 'Configuring reverse proxy routing...');
         const caddyResult = await applyCaddyRoute(config, hostPort, (raw) => logger.internal(raw));
-        const liveUrl = caddyResult?.domains?.[0] || buildPrimaryServiceUrl(serviceName, config.networking);
+        const liveUrl = caddyResult?.domains?.[0] || buildPrimaryServiceUrl(serviceName, config.networking, computePlan);
         logger.step('ROUTE', `Routing active at ${liveUrl}.`);
 
         currentStage = 'HEALTH';
@@ -158,6 +304,7 @@ async function createOrDeployService(req, res, next) {
     const config = req.body;
     const serviceName = config.general.name;
     const userId = req.user.id;
+    const computePlan = config.general.computePlan || 'standard';
 
     if (activeDeploys.has(serviceName)) {
         return res.status(409).json({
@@ -169,13 +316,13 @@ async function createOrDeployService(req, res, next) {
     activeDeploys.add(serviceName);
 
     try {
-        const url = buildPrimaryServiceUrl(serviceName, config.networking);
+        const url = buildPrimaryServiceUrl(serviceName, config.networking, computePlan);
         const now = new Date().toISOString();
 
-        const { hostPort, dbRecord, existed } = prepareDeploymentAtomic(
-            serviceName,
-            userId,
-            (allocatedPort) => ({
+            const { hostPort, dbRecord, existed } = prepareDeploymentAtomic(
+                serviceName,
+                userId,
+                (allocatedPort) => ({
                 id: `srv-${Date.now().toString(36)}`,
                 user_id: userId,
                 name: serviceName,
@@ -183,10 +330,10 @@ async function createOrDeployService(req, res, next) {
                 branch: config.build.branch || 'main',
                 dockerfile_path: '',
                 env_json: JSON.stringify(config.environment || {}),
-                container_port: Number(config.networking.internalPort),
+                container_port: Number(config.networking.internalPort || 80),
                 host_port: allocatedPort,
                 url,
-                compute_plan: config.general.computePlan || 'standard',
+                compute_plan: computePlan,
                 maintenance_mode: config.operations?.maintenanceMode ? 1 : 0,
                 container_id: null,
                 status: 'building',
@@ -194,8 +341,9 @@ async function createOrDeployService(req, res, next) {
                 build_logs: '',
                 last_error: null,
                 updated_at: now
-            })
-        );
+                }),
+                { isStatic: computePlan === 'static' }
+            );
 
         setImmediate(() => runDeployPipeline(serviceName, config, hostPort, existed));
 
@@ -223,6 +371,9 @@ async function restartService(req, res, next) {
         if (!project) {
             return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
         }
+        if (project.compute_plan === 'static') {
+            return res.status(400).json({ success: false, error: `Static service "${name}" does not use a runtime container.` });
+        }
         await restartContainer(name);
         updateProjectStatus(name, 'live');
         res.json({ success: true, message: `Service "${name}" restarted.` });
@@ -246,12 +397,19 @@ async function deleteService(req, res, next) {
             });
         }
 
-        await removeContainer(name);
+        if (project.compute_plan !== 'static') {
+            await removeContainer(name);
+        }
+
         await removeCaddyRoute(name);
         deleteProjectByNameForUser(name, req.user.id);
+        staticPreviewHandlers.delete(normalizeServiceName(name));
 
         const buildDir = resolveSafeBuildDir(name);
         await fs.promises.rm(buildDir, { recursive: true, force: true });
+
+        const staticDir = resolveSafeStaticDir(name);
+        await fs.promises.rm(staticDir, { recursive: true, force: true });
 
         res.json({ success: true, message: `Service "${name}" deleted successfully.` });
     } catch (err) {
@@ -284,6 +442,12 @@ async function fetchLogs(req, res, next) {
         if (!project) {
             return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
         }
+        if (project.compute_plan === 'static') {
+            return res.json({
+                success: true,
+                logs: `Static service "${name}" is served directly as files without a runtime container.`
+            });
+        }
         const logs = await getContainerLogs(name, req.query.tail || 150);
         res.json({ success: true, logs });
     } catch (_) {
@@ -307,7 +471,7 @@ async function checkContainersEndpoint(req, res, next) {
     }
 }
 
-function proxyToService(req, res) {
+function proxyToService(req, res, next) {
     const { name } = req.params;
 
     if (typeof name !== 'string' || !SERVICE_NAME_REGEX.test(name)) {
@@ -321,6 +485,16 @@ function proxyToService(req, res) {
 
     if (req.originalUrl === `/preview/${name}`) {
         return res.redirect(301, `/preview/${name}/`);
+    }
+
+    if (project.compute_plan === 'static') {
+        const middleware = getStaticPreviewMiddleware(name);
+        return middleware(req, res, (err) => {
+            if (err) return next(err);
+            if (!res.headersSent) {
+                res.status(404).type('text/plain').send('404 Not Found: Static asset not found.');
+            }
+        });
     }
 
     const containerName = normalizeServiceName(project.name);

@@ -40,8 +40,8 @@ db.exec(`
         branch TEXT DEFAULT 'main',
         dockerfile_path TEXT NOT NULL DEFAULT '',
         env_json TEXT DEFAULT '{}',
-        container_port INTEGER NOT NULL,
-        host_port INTEGER UNIQUE NOT NULL,
+        container_port INTEGER,
+        host_port INTEGER UNIQUE,
         url TEXT NOT NULL,
         compute_plan TEXT DEFAULT 'standard',
         maintenance_mode INTEGER DEFAULT 0,
@@ -60,6 +60,60 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 `);
+
+// Safe migration to allow host_port (and container_port) to be NULL for static sites
+const hostPortCol = db.prepare('PRAGMA table_info(projects)').all().find((c) => c.name === 'host_port');
+if (hostPortCol && hostPortCol.notnull === 1) {
+    db.pragma('foreign_keys = OFF');
+    db.exec(`
+        BEGIN TRANSACTION;
+
+        CREATE TABLE projects_new (
+            id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            name TEXT UNIQUE NOT NULL,
+            repo_url TEXT NOT NULL,
+            branch TEXT DEFAULT 'main',
+            dockerfile_path TEXT NOT NULL DEFAULT '',
+            env_json TEXT DEFAULT '{}',
+            container_port INTEGER,
+            host_port INTEGER UNIQUE,
+            url TEXT NOT NULL,
+            compute_plan TEXT DEFAULT 'standard',
+            maintenance_mode INTEGER DEFAULT 0,
+            container_id TEXT,
+            status TEXT DEFAULT 'building',
+            config_json TEXT NOT NULL,
+            build_logs TEXT DEFAULT '',
+            last_error TEXT,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        INSERT INTO projects_new (
+            id, user_id, name, repo_url, branch, dockerfile_path,
+            env_json, container_port, host_port, url, compute_plan,
+            maintenance_mode, container_id, status, config_json,
+            build_logs, last_error, updated_at
+        )
+        SELECT
+            id, user_id, name, repo_url, branch, dockerfile_path,
+            env_json, container_port, host_port, url, compute_plan,
+            maintenance_mode, container_id, status, config_json,
+            build_logs, last_error, updated_at
+        FROM projects;
+
+        DROP TABLE projects;
+        ALTER TABLE projects_new RENAME TO projects;
+
+        CREATE INDEX IF NOT EXISTS idx_projects_name ON projects(name);
+        CREATE INDEX IF NOT EXISTS idx_projects_user_id ON projects(user_id);
+        CREATE INDEX IF NOT EXISTS idx_projects_host_port ON projects(host_port);
+
+        COMMIT;
+    `);
+    db.pragma('foreign_keys = ON');
+}
 
 const projectCols = db.prepare('PRAGMA table_info(projects)').all().map((c) => c.name);
 if (!projectCols.includes('build_logs')) {
@@ -195,6 +249,7 @@ const upsertStmt = db.prepare(`
         dockerfile_path = excluded.dockerfile_path,
         env_json = excluded.env_json,
         container_port = excluded.container_port,
+        host_port = excluded.host_port,
         url = excluded.url,
         compute_plan = excluded.compute_plan,
         maintenance_mode = excluded.maintenance_mode,
@@ -206,9 +261,10 @@ const upsertStmt = db.prepare(`
         updated_at = excluded.updated_at
 `);
 
-const prepareDeploymentAtomic = db.transaction((serviceName, userId, buildRecordFn) => {
+const prepareDeploymentAtomic = db.transaction((serviceName, userId, buildRecordFn, options = {}) => {
+    const isStatic = Boolean(options?.isStatic);
     const existing = db.prepare('SELECT host_port, user_id FROM projects WHERE name = ?').get(serviceName);
-    let hostPort;
+    let hostPort = null;
 
     if (existing) {
         if (existing.user_id !== userId) {
@@ -216,10 +272,10 @@ const prepareDeploymentAtomic = db.transaction((serviceName, userId, buildRecord
             err.statusCode = 409;
             throw err;
         }
-        hostPort = existing.host_port;
-    } else {
+        hostPort = isStatic ? null : existing.host_port;
+    } else if (!isStatic) {
         const usedPorts = new Set(
-            db.prepare('SELECT host_port FROM projects').all().map((r) => r.host_port)
+            db.prepare('SELECT host_port FROM projects WHERE host_port IS NOT NULL').all().map((r) => r.host_port)
         );
         hostPort = 10000;
         while (usedPorts.has(hostPort)) {

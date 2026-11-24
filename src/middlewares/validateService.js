@@ -1,9 +1,9 @@
 const SERVICE_NAME_REGEX = /^[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?$/;
 const BRANCH_REGEX = /^[a-zA-Z0-9._/-]{1,100}$/;
-const ROOT_DIR_REGEX = /^[a-zA-Z0-9._/-]{1,200}$/;
+const RELATIVE_DIR_REGEX = /^[a-zA-Z0-9._/-]{1,200}$/;
 const CUSTOM_DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const ENV_KEY_REGEX = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-const ALLOWED_PLANS = new Set(['micro', 'standard', 'pro']);
+const ALLOWED_PLANS = new Set(['micro', 'standard', 'pro', 'static']);
 const CONTROL_CHARS_REGEX = /[\r\n\0]/;
 
 function isPrivateOrLocalHostname(hostname) {
@@ -38,6 +38,24 @@ function isPrivateOrLocalHostname(hostname) {
     }
 
     return false;
+}
+
+function validateSafeRelativePath(rawPath, label) {
+    const cleaned = String(rawPath ?? '').trim();
+    if (!cleaned) return null;
+    if (
+        cleaned.length > 200 ||
+        CONTROL_CHARS_REGEX.test(cleaned) ||
+        !RELATIVE_DIR_REGEX.test(cleaned) ||
+        cleaned.startsWith('/') ||
+        cleaned.startsWith('~') ||
+        cleaned.includes('\\') ||
+        cleaned.split('/').includes('..') ||
+        cleaned.includes('..')
+    ) {
+        return `${label} must be a safe relative path without "..", "\\", leading "/", or control characters.`;
+    }
+    return null;
 }
 
 function validateRepoUrl(rawUrl) {
@@ -94,12 +112,15 @@ function validateServicePayload(req, res, next) {
         });
     }
 
-    if (general.computePlan !== undefined && !ALLOWED_PLANS.has(general.computePlan)) {
+    const computePlan = general.computePlan === undefined ? 'micro' : String(general.computePlan).trim();
+    if (!ALLOWED_PLANS.has(computePlan)) {
         return res.status(400).json({
             success: false,
-            error: 'Invalid compute plan. Allowed values: micro, standard, pro.'
+            error: 'Invalid compute plan. Allowed values: micro, standard, pro, static.'
         });
     }
+    general.computePlan = computePlan;
+    const isStatic = computePlan === 'static';
 
     const repoError = validateRepoUrl(build.repoUrl);
     if (repoError) {
@@ -123,25 +144,31 @@ function validateServicePayload(req, res, next) {
     }
 
     if (build.rootDirectory !== undefined && build.rootDirectory !== '') {
-        const rootDir = String(build.rootDirectory).trim();
-        if (
-            !ROOT_DIR_REGEX.test(rootDir) ||
-            rootDir.includes('..') ||
-            rootDir.startsWith('/') ||
-            rootDir.includes('\\')
-        ) {
-            return res.status(400).json({
-                success: false,
-                error: 'Root directory must be a safe relative path without ".." or leading "/".'
-            });
+        const rootDirError = validateSafeRelativePath(build.rootDirectory, 'Root directory');
+        if (rootDirError) {
+            return res.status(400).json({ success: false, error: rootDirError });
         }
-        build.rootDirectory = rootDir;
+        build.rootDirectory = String(build.rootDirectory).trim();
+    }
+
+    const rawPublishDir = build.publishDirectory ?? deploy.publishDirectory;
+    if (rawPublishDir !== undefined && String(rawPublishDir).trim() !== '') {
+        const publishError = validateSafeRelativePath(rawPublishDir, 'Publish directory');
+        if (publishError) {
+            return res.status(400).json({ success: false, error: publishError });
+        }
+        const normalizedPublish = String(rawPublishDir).trim();
+        build.publishDirectory = normalizedPublish;
+        deploy.publishDirectory = normalizedPublish;
+    } else if (isStatic) {
+        build.publishDirectory = '.';
+        deploy.publishDirectory = '.';
     }
 
     const commandFields = [
         ['build.buildCommand', build.buildCommand, false],
         ['deploy.preDeployCommand', deploy.preDeployCommand, false],
-        ['deploy.startCommand', deploy.startCommand, true]
+        ['deploy.startCommand', deploy.startCommand, !isStatic]
     ];
 
     for (const [label, value, required] of commandFields) {
@@ -160,7 +187,8 @@ function validateServicePayload(req, res, next) {
         }
     }
 
-    const port = Number(networking.internalPort);
+    const rawPort = networking.internalPort;
+    const port = (rawPort === undefined || rawPort === null || rawPort === '') && isStatic ? 80 : Number(rawPort);
     if (!Number.isInteger(port) || port < 80 || port > 65535) {
         return res.status(400).json({
             success: false,
