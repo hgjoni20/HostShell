@@ -384,22 +384,28 @@
         <div id="detailErrorBanner" class="feedback-banner err hidden"></div>
 
         <!-- Project Logs -->
-        <section class="panel">
+        <section id="detailLogsPanel" class="panel">
             <div class="panel-header panel-header-flex">
                 <div>
-                    <h2>Service Console</h2>
-                    <p class="panel-subtitle">Standardized build pipeline events and application runtime output</p>
+                    <h2>Container Logs</h2>
+                    <p id="detailLogsSubtitle" class="panel-subtitle">
+                        Live application stdout/stderr inside the container (loaded on demand)
+                    </p>
                 </div>
                 <div class="log-tabs">
-                    <button type="button" id="detailTabBuild" class="log-tab active">Build Pipeline</button>
-                    <button type="button" id="detailTabRuntime" class="log-tab">Runtime Output</button>
+                    <select id="detailLogsTail" style="width:auto; padding:0.35rem 0.6rem; font-size:12px;">
+                        <option value="100">Last 100 lines</option>
+                        <option value="200" selected>Last 200 lines</option>
+                        <option value="500">Last 500 lines</option>
+                    </select>
+                    <button type="button" id="loadContainerLogsBtn" class="btn-secondary">Load Container Logs</button>
                     <button type="button" id="copyLogsBtn" class="btn-secondary">Copy</button>
                 </div>
             </div>
             <div class="logs-section">
-                <pre id="detailLogsTerminal" class="terminal-box">Loading console output...</pre>
+                <pre id="detailLogsTerminal" class="terminal-box">Click "Load Container Logs" to fetch stdout/stderr from inside the container.</pre>
             </div>
-        </section>
+        </section>   
 
         <!-- Lifecycle & Data Export -->
         <section class="panel">

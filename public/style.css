@@ -1015,3 +1015,9 @@ input:checked + .slider:before {
     gap: 0.75rem;
     flex-wrap: wrap;
 }
+
+.state-badge.static {
+    background: rgba(59, 130, 246, 0.14);
+    color: #93c5fd;
+    border: 1px solid rgba(59, 130, 246, 0.32);
+}

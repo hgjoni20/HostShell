@@ -1,5 +1,6 @@
 const fs = require('fs');
 const { docker, inspectContainerState, checkDockerHealth } = require('./dockerService');
+const { resolveSafeStaticDir } = require('./caddyService');
 const { getAllProjects, updateProjectStatus } = require('./dbService');
 
 let isChecking = false;
@@ -10,8 +11,6 @@ async function verifyAllContainers() {
 
     try {
         const dockerStatus = await checkDockerHealth();
-        if (!dockerStatus.ok) return [];
-
         const projects = getAllProjects();
         const report = [];
 
@@ -23,6 +22,39 @@ async function verifyAllContainers() {
                 report.push({ name, status: 'building', hostPort: proj.hostPort });
                 continue;
             }
+
+            const computePlan = String(proj.general?.computePlan || proj.compute_plan || '').toLowerCase();
+            if (computePlan === 'static') {
+                let staticDirExists = false;
+                try {
+                    staticDirExists = fs.existsSync(resolveSafeStaticDir(name));
+                } catch (_) {
+                    staticDirExists = false;
+                }
+
+                let newStatus = proj.status;
+                if (proj.operations?.maintenanceMode) {
+                    newStatus = 'maintenance';
+                } else if (proj.status === 'failed') {
+                    newStatus = 'failed';
+                } else {
+                    newStatus = staticDirExists ? 'static' : 'missing';
+                }
+
+                if (newStatus !== proj.status) {
+                    updateProjectStatus(name, newStatus, null);
+                }
+
+                report.push({
+                    name,
+                    status: newStatus,
+                    static: true,
+                    staticDirVerified: staticDirExists
+                });
+                continue;
+            }
+
+            if (!dockerStatus.ok) continue;
 
             const state = await inspectContainerState(name);
             const dockerfileExists = Boolean(proj.dockerfilePath) && fs.existsSync(proj.dockerfilePath);

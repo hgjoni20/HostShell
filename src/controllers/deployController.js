@@ -184,7 +184,7 @@ async function runStaticDeployPipeline(serviceName, config, logger) {
         const liveUrl = buildPrimaryServiceUrl(safeName, config.networking, 'static');
         logger.step('ROUTE', `Static service live at ${liveUrl}.`);
 
-        const finalStatus = config.operations?.maintenanceMode ? 'maintenance' : 'live';
+        const finalStatus = config.operations?.maintenanceMode ? 'maintenance' : 'static';
         updateProjectDeployResult(safeName, {
             status: finalStatus,
             containerId: null,
@@ -319,10 +319,10 @@ async function createOrDeployService(req, res, next) {
         const url = buildPrimaryServiceUrl(serviceName, config.networking, computePlan);
         const now = new Date().toISOString();
 
-            const { hostPort, dbRecord, existed } = prepareDeploymentAtomic(
-                serviceName,
-                userId,
-                (allocatedPort) => ({
+        const { hostPort, dbRecord, existed } = prepareDeploymentAtomic(
+            serviceName,
+            userId,
+            (allocatedPort) => ({
                 id: `srv-${Date.now().toString(36)}`,
                 user_id: userId,
                 name: serviceName,
@@ -341,9 +341,9 @@ async function createOrDeployService(req, res, next) {
                 build_logs: '',
                 last_error: null,
                 updated_at: now
-                }),
-                { isStatic: computePlan === 'static' }
-            );
+            }),
+            { isStatic: computePlan === 'static' }
+        );
 
         setImmediate(() => runDeployPipeline(serviceName, config, hostPort, existed));
 
@@ -442,18 +442,40 @@ async function fetchLogs(req, res, next) {
         if (!project) {
             return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
         }
+
         if (project.compute_plan === 'static') {
-            return res.json({
-                success: true,
-                logs: `Static service "${name}" is served directly as files without a runtime container.`
+            return res.status(400).json({
+                success: false,
+                error: `Static service "${name}" does not have a runtime container.`
             });
         }
-        const logs = await getContainerLogs(name, req.query.tail || 150);
-        res.json({ success: true, logs });
-    } catch (_) {
+
+        const state = await inspectContainerState(name);
+        if (!state.exists) {
+            return res.json({
+                success: true,
+                running: false,
+                containerStatus: 'missing',
+                logs: '',
+                message: `No container exists yet for "${name}".`,
+                fetchedAt: new Date().toISOString()
+            });
+        }
+
+        const logs = await getContainerLogs(name, req.query.tail || 200);
         res.json({
             success: true,
-            logs: `No active container logs available for "${name}".`
+            running: state.running,
+            containerStatus: state.status,
+            exitCode: state.exitCode,
+            logs,
+            fetchedAt: new Date().toISOString()
+        });
+    } catch (err) {
+        console.error(`[CONTAINER_LOGS:${name}]`, err.message);
+        res.status(500).json({
+            success: false,
+            error: `Failed to read container logs for "${name}".`
         });
     }
 }

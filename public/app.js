@@ -93,8 +93,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const detailPreviewLink = document.getElementById('detailPreviewLink');
     const detailRefreshBtn = document.getElementById('detailRefreshBtn');
     const detailErrorBanner = document.getElementById('detailErrorBanner');
-    const detailTabBuild = document.getElementById('detailTabBuild');
-    const detailTabRuntime = document.getElementById('detailTabRuntime');
+    const detailLogsPanel = document.getElementById('detailLogsPanel');
+    const detailLogsSubtitle = document.getElementById('detailLogsSubtitle');
+    const detailLogsTail = document.getElementById('detailLogsTail');
+    const loadContainerLogsBtn = document.getElementById('loadContainerLogsBtn');
     const copyLogsBtn = document.getElementById('copyLogsBtn');
     const detailLogsTerminal = document.getElementById('detailLogsTerminal');
     const detailRestartBtn = document.getElementById('detailRestartBtn');
@@ -114,7 +116,26 @@ document.addEventListener('DOMContentLoaded', () => {
     let cachedProjects = [];
     let activeBottomProject = null;
     let activeDetailProject = null;
-    let detailLogTab = 'build'; // 'build' | 'runtime'
+    let containerLogsLoaded = false;
+
+    // Helpers for workload type & status
+    function getProjectPlan(srv) {
+        return String(srv?.general?.computePlan || srv?.compute_plan || 'standard').toLowerCase();
+    }
+
+    function isStaticService(srv) {
+        return getProjectPlan(srv) === 'static';
+    }
+
+    function normalizeDisplayStatus(rawStatus, srv = null) {
+        const s = String(rawStatus || '').toLowerCase();
+        if (srv && isStaticService(srv) && (s === 'live' || s === 'static')) {
+            return 'static';
+        }
+        if (s === 'static') return 'static';
+        if (s === 'stopped' || s === 'missing' || s === 'exited') return 'offline';
+        return s || 'offline';
+    }
 
     // Utilities
     function escapeHtml(value) {
@@ -124,12 +145,6 @@ document.addEventListener('DOMContentLoaded', () => {
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#39;');
-    }
-
-    function normalizeDisplayStatus(rawStatus) {
-        const s = String(rawStatus || '').toLowerCase();
-        if (s === 'stopped' || s === 'missing' || s === 'exited') return 'offline';
-        return s || 'offline';
     }
 
     function sanitizeSlugPreview(raw) {
@@ -439,8 +454,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         projectsGridEl.innerHTML = cachedProjects.map((srv) => {
             const name = srv.general?.name || srv.name || 'service';
-            const displayStatus = normalizeDisplayStatus(srv.status);
-            const plan = srv.general?.computePlan || srv.compute_plan || 'standard';
+            const displayStatus = normalizeDisplayStatus(srv.status, srv);
+            const plan = getProjectPlan(srv);
             const branch = srv.build?.branch || srv.branch || 'main';
 
             return `
@@ -484,10 +499,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // View Switching: Workspace <-> Dedicated Project View
     function syncDetailHeader(srv) {
         const name = srv.general?.name || srv.name;
-        const displayStatus = normalizeDisplayStatus(srv.status);
-        const plan = srv.general?.computePlan || srv.compute_plan || 'standard';
+        const isStatic = isStaticService(srv);
+        const displayStatus = normalizeDisplayStatus(srv.status, srv);
+        const plan = getProjectPlan(srv);
         const branch = srv.build?.branch || srv.branch || 'main';
-        const isStatic = plan === 'static';
 
         detailNameEl.textContent = name;
         detailStatusBadge.textContent = displayStatus;
@@ -495,7 +510,7 @@ document.addEventListener('DOMContentLoaded', () => {
         detailTierBadge.textContent = plan;
         detailBranchMeta.textContent = `branch: ${branch}`;
 
-        if (srv.status === 'live') {
+        if (srv.status === 'live' || srv.status === 'static') {
             detailPreviewLink.href = srv.previewUrl || `/preview/${encodeURIComponent(name)}/`;
             detailPreviewLink.classList.remove('hidden');
         } else {
@@ -510,13 +525,9 @@ document.addEventListener('DOMContentLoaded', () => {
             detailErrorBanner.classList.add('hidden');
         }
 
+        // Static sites have no post-deploy logs panel or runtime container restart
+        detailLogsPanel.classList.toggle('hidden', isStatic);
         detailRestartBtn.disabled = isStatic;
-        detailTabRuntime.classList.toggle('hidden', isStatic);
-        if (isStatic && detailLogTab === 'runtime') {
-            detailLogTab = 'build';
-            detailTabBuild.classList.add('active');
-            detailTabRuntime.classList.remove('active');
-        }
 
         deleteConfirmSlug.textContent = name;
     }
@@ -524,10 +535,15 @@ document.addEventListener('DOMContentLoaded', () => {
     async function openProjectDetail(name) {
         const srv = cachedProjects.find((p) => (p.general?.name || p.name) === name);
         activeDetailProject = name;
-        detailLogTab = 'build';
-        detailTabBuild.classList.add('active');
-        detailTabRuntime.classList.remove('active');
+        containerLogsLoaded = false;
+
+        loadContainerLogsBtn.textContent = 'Load Container Logs';
+        detailLogsSubtitle.textContent = 'Live application stdout/stderr inside the container (loaded on demand)';
         delete detailLogsTerminal.dataset.renderKey;
+        renderPlainLogs(
+            detailLogsTerminal,
+            'Click "Load Container Logs" to fetch stdout/stderr from inside the container.'
+        );
 
         headerTitle.textContent = `Project · ${name}`;
         workspaceView.classList.add('hidden');
@@ -547,40 +563,60 @@ document.addEventListener('DOMContentLoaded', () => {
             await fetchProjects();
         }
 
-        await fetchDetailLogs();
+        // Do not auto-fetch container logs on open; wait for explicit button press
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     function closeProjectDetail() {
         activeDetailProject = null;
+        containerLogsLoaded = false;
         headerTitle.textContent = 'Deployment Workspace';
         projectDetailView.classList.add('hidden');
         workspaceView.classList.remove('hidden');
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
-    async function fetchDetailLogs() {
+    async function fetchContainerLogsOnDemand() {
         if (!activeDetailProject) return;
-        const endpoint = detailLogTab === 'build'
-            ? `/api/services/${encodeURIComponent(activeDetailProject)}/build-logs`
-            : `/api/services/${encodeURIComponent(activeDetailProject)}/logs`;
+        const srv = cachedProjects.find((p) => (p.general?.name || p.name) === activeDetailProject);
+        if (srv && isStaticService(srv)) return;
+
+        const tail = Number(detailLogsTail?.value || 200);
+        loadContainerLogsBtn.disabled = true;
+        loadContainerLogsBtn.textContent = 'Loading...';
+        delete detailLogsTerminal.dataset.renderKey;
 
         try {
-            const res = await fetch(endpoint, { credentials: 'same-origin' });
+            const res = await fetch(
+                `/api/services/${encodeURIComponent(activeDetailProject)}/logs?tail=${encodeURIComponent(tail)}`,
+                { credentials: 'same-origin' }
+            );
             if (handleUnauthorized(res)) return;
             const data = await parseJsonSafe(res);
+
             if (!res.ok) {
-                renderPlainLogs(detailLogsTerminal, data.error || 'Failed to load logs.');
+                renderPlainLogs(detailLogsTerminal, data.error || 'Failed to load container logs.');
                 return;
             }
 
-            if (detailLogTab === 'build') {
-                renderPipelineLogs(detailLogsTerminal, data.logs || '', data.status || 'live');
-            } else {
-                renderPlainLogs(detailLogsTerminal, data.logs || '');
-            }
+            containerLogsLoaded = true;
+            const timeLabel = data.fetchedAt
+                ? new Date(data.fetchedAt).toLocaleTimeString()
+                : new Date().toLocaleTimeString();
+            const stateLabel = data.containerStatus || (data.running ? 'running' : 'stopped');
+
+            detailLogsSubtitle.textContent = `Container state: ${stateLabel} · Last fetched at ${timeLabel}`;
+            renderPlainLogs(
+                detailLogsTerminal,
+                data.logs && data.logs.trim().length > 0
+                    ? data.logs
+                    : (data.message || 'Container is running, but no stdout/stderr output has been written yet.')
+            );
         } catch (err) {
-            renderPlainLogs(detailLogsTerminal, `Error loading logs: ${err.message}`);
+            renderPlainLogs(detailLogsTerminal, `Error loading container logs: ${err.message}`);
+        } finally {
+            loadContainerLogsBtn.disabled = false;
+            loadContainerLogsBtn.textContent = containerLogsLoaded ? 'Refresh Logs' : 'Load Container Logs';
         }
     }
 
@@ -598,7 +634,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
 
-            const displayStatus = normalizeDisplayStatus(data.status || 'building');
+            const srv = cachedProjects.find((p) => (p.general?.name || p.name) === activeBottomProject);
+            const displayStatus = normalizeDisplayStatus(data.status || 'building', srv);
             bottomBuildBadge.textContent = displayStatus;
             bottomBuildBadge.className = `state-badge ${displayStatus}`;
 
@@ -633,25 +670,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     backToWorkspaceBtn.addEventListener('click', closeProjectDetail);
 
+    loadContainerLogsBtn.addEventListener('click', fetchContainerLogsOnDemand);
+
     detailRefreshBtn.addEventListener('click', async () => {
         await fetchProjects();
-        await fetchDetailLogs();
-    });
-
-    detailTabBuild.addEventListener('click', async () => {
-        detailLogTab = 'build';
-        detailTabBuild.classList.add('active');
-        detailTabRuntime.classList.remove('active');
-        delete detailLogsTerminal.dataset.renderKey;
-        await fetchDetailLogs();
-    });
-
-    detailTabRuntime.addEventListener('click', async () => {
-        detailLogTab = 'runtime';
-        detailTabRuntime.classList.add('active');
-        detailTabBuild.classList.remove('active');
-        delete detailLogsTerminal.dataset.renderKey;
-        await fetchDetailLogs();
+        if (containerLogsLoaded) {
+            await fetchContainerLogsOnDemand();
+        }
     });
 
     copyLogsBtn.addEventListener('click', async () => {
@@ -681,11 +706,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 ? (data.message || 'Instance restarted successfully.')
                 : (data.error || 'Failed to restart instance.');
             await fetchProjects();
-            await fetchDetailLogs();
+            if (containerLogsLoaded) {
+                await fetchContainerLogsOnDemand();
+            }
         } catch (err) {
             detailRestartFeedback.textContent = `Restart failed: ${err.message}`;
         } finally {
-            detailRestartBtn.disabled = false;
+            const srv = cachedProjects.find((p) => (p.general?.name || p.name) === activeDetailProject);
+            detailRestartBtn.disabled = Boolean(srv && isStaticService(srv));
         }
     });
 
@@ -1064,6 +1092,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         activeDetailProject = null;
         activeBottomProject = null;
+        containerLogsLoaded = false;
         cachedProjects = [];
 
         projectsGridEl.innerHTML = '';
@@ -1118,11 +1147,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (pollTimer) clearInterval(pollTimer);
         pollTimer = setInterval(async () => {
             if (!currentUser) return;
-            if (activeDetailProject) {
-                await fetchProjects();
-                await fetchDetailLogs();
-            } else {
-                await fetchProjects();
+            await fetchProjects();
+            if (!activeDetailProject) {
                 await fetchBottomBuildLogs();
             }
         }, 2500);
