@@ -6,6 +6,7 @@ const deployRoutes = require('./src/routes/deployRoutes');
 const { proxyToService } = require('./src/controllers/deployController');
 const { errorHandler } = require('./src/middlewares/errorHandler');
 const { startContainerMonitor } = require('./src/services/healthService');
+const { startBackupScheduler } = require('./src/services/backupService');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -50,4 +51,8 @@ app.use(errorHandler);
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`Mini-PaaS Engine listening on http://0.0.0.0:${PORT}`);
     startContainerMonitor(30000);
+
+    const parsedHours = parseInt(process.env.BACKUP_INTERVAL_HOURS || '24', 10);
+    const backupHours = Number.isFinite(parsedHours) && parsedHours > 0 ? parsedHours : 24;
+    startBackupScheduler(backupHours * 60 * 60 * 1000);
 });
