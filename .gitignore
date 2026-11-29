@@ -8,7 +8,13 @@ node_modules
 
 // caddy configuration files for conatiners 
 caddy-conf/
+Caddyfile
 
 
 // database 
 data/
+
+// docker setup files
+
+Dockerfile
+docker-compose.test.yml

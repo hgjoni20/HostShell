@@ -1,5 +1,0 @@
-:80 {
-    reverse_proxy minipaas-engine:4000
-}
-
-import /etc/caddy/conf.d/*.conf

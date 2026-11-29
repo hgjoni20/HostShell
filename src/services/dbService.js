@@ -330,6 +330,8 @@ function mapProjectRow(row) {
         parsedConfig = maskConfigSecrets(JSON.parse(row.config_json));
     } catch (_) {}
 
+    const maintenanceMode = Boolean(row.maintenance_mode);
+
     return {
         id: row.id,
         userId: row.user_id,
@@ -341,7 +343,12 @@ function mapProjectRow(row) {
         hostPort: row.host_port,
         dockerfilePath: row.dockerfile_path,
         lastError: row.last_error,
-        ...parsedConfig
+        maintenanceMode,
+        ...parsedConfig,
+        operations: {
+            ...(parsedConfig.operations || {}),
+            maintenanceMode
+        }
     };
 }
 
@@ -373,6 +380,16 @@ function updateProjectStatus(name, status, containerId = null) {
     }
 }
 
+function updateProjectMaintenance(name, userId, enabled, configJson) {
+    return db.prepare(`
+        UPDATE projects
+        SET maintenance_mode = ?,
+            config_json = ?,
+            updated_at = ?
+        WHERE name = ? AND user_id = ?
+    `).run(enabled ? 1 : 0, configJson, new Date().toISOString(), name, userId);
+}
+
 function deleteProjectByNameForUser(name, userId) {
     db.prepare('DELETE FROM projects WHERE name = ? AND user_id = ?').run(name, userId);
 }
@@ -397,5 +414,6 @@ module.exports = {
     getProjectByName,
     getProjectByNameForUser,
     updateProjectStatus,
+    updateProjectMaintenance,
     deleteProjectByNameForUser
 };
