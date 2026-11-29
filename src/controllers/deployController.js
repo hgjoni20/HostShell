@@ -8,6 +8,7 @@ const {
     getContainerLogs
 } = require('../services/dockerService');
 const {
+    applyCaddyRoute,
     removeCaddyRoute,
     resolveSafeStaticDir
 } = require('../services/caddyService');
@@ -16,6 +17,7 @@ const {
     getProjectsByUser,
     getProjectByNameForUser,
     updateProjectStatus,
+    updateProjectMaintenance,
     deleteProjectByNameForUser
 } = require('../services/dbService');
 const { verifyAllContainers } = require('../services/healthService');
@@ -120,6 +122,65 @@ async function restartService(req, res, next) {
         await restartContainer(name);
         updateProjectStatus(name, 'live');
         res.json({ success: true, message: `Service "${name}" restarted.` });
+    } catch (err) {
+        next(err);
+    }
+}
+
+async function setMaintenanceMode(req, res, next) {
+    const { name } = req.params;
+    try {
+        const project = getProjectByNameForUser(name, req.user.id);
+        if (!project) {
+            return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
+        }
+
+        if (activeDeploys.has(name)) {
+            return res.status(409).json({
+                success: false,
+                error: `Cannot toggle maintenance mode for "${name}" while a deployment is in progress.`
+            });
+        }
+
+        if (typeof req.body?.maintenanceMode !== 'boolean') {
+            return res.status(400).json({
+                success: false,
+                error: 'Field "maintenanceMode" must be a boolean.'
+            });
+        }
+
+        const enabled = req.body.maintenanceMode;
+
+        let config;
+        try {
+            config = JSON.parse(project.config_json || '{}');
+        } catch (_) {
+            config = {};
+        }
+
+        config.general = {
+            ...(config.general || {}),
+            name: project.name,
+            computePlan: project.compute_plan || config.general?.computePlan || 'standard'
+        };
+        config.networking = {
+            ...(config.networking || {}),
+            internalPort: project.container_port || config.networking?.internalPort || 3000
+        };
+        config.operations = {
+            ...(config.operations || {}),
+            maintenanceMode: enabled
+        };
+
+        const caddyResult = await applyCaddyRoute(config, project.host_port);
+        updateProjectMaintenance(name, req.user.id, enabled, JSON.stringify(config));
+
+        res.json({
+            success: true,
+            maintenanceMode: enabled,
+            caddyApplied: Boolean(caddyResult?.applied),
+            message: `Maintenance mode ${enabled ? 'enabled' : 'disabled'} for "${name}".`
+        });
     } catch (err) {
         next(err);
     }
@@ -241,6 +302,7 @@ module.exports = {
     listServices,
     createOrDeployService,
     restartService,
+    setMaintenanceMode,
     deleteService,
     fetchBuildLogs,
     fetchLogs,
