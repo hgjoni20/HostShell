@@ -15,5 +15,5 @@ Caddyfile
 data/
 
 // docker test files configuration
- Dockerfile
- docker-compose.test.yml
+Dockerfile
+docker-compose.test.yml

@@ -7,6 +7,7 @@ const {
     listServices,
     createOrDeployService,
     restartService,
+    setMaintenanceMode,
     deleteService,
     fetchBuildLogs,
     fetchLogs,
@@ -46,6 +47,7 @@ router.get('/services', listServices);
 router.get('/services/check', checkContainersEndpoint);
 router.post('/services/deploy', deployRateLimit, validateServicePayload, createOrDeployService);
 router.post('/services/:name/restart', validateServiceNameParam, restartService);
+router.patch('/services/:name/maintenance', validateServiceNameParam, setMaintenanceMode);
 router.delete('/services/:name', validateServiceNameParam, deleteService);
 router.get('/services/:name/build-logs', validateServiceNameParam, fetchBuildLogs);
 router.get('/services/:name/logs', validateServiceNameParam, fetchLogs);
