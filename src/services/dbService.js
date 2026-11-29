@@ -394,6 +394,11 @@ function deleteProjectByNameForUser(name, userId) {
     db.prepare('DELETE FROM projects WHERE name = ? AND user_id = ?').run(name, userId);
 }
 
+// --- Maintenance / Backups ---
+function vacuumInto(targetPath) {
+    db.prepare('VACUUM INTO ?').run(targetPath);
+}
+
 module.exports = {
     db,
     createUnverifiedUser,
@@ -415,5 +420,6 @@ module.exports = {
     getProjectByNameForUser,
     updateProjectStatus,
     updateProjectMaintenance,
-    deleteProjectByNameForUser
+    deleteProjectByNameForUser,
+    vacuumInto
 };
