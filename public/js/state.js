@@ -3,8 +3,14 @@ export const state = {
     authMode: 'login', // 'login' | 'register'
     pendingVerificationEmail: '',
     pollTimer: null,
+    autoPollEnabled: true,
+    activeView: 'auth', // 'auth' | 'dashboard' | 'newProject' | 'projectDetail' | 'userSettings'
     cachedProjects: [],
+    projectSearchQuery: '',
     activeBottomProject: null,
     activeDetailProject: null,
+    activeDetailSection: 'logs', // 'logs' | 'metrics' | 'settings'
+    activeSettingsTab: 'general', // 'general' | 'build' | 'deploy' | 'env'
+    activeLogMode: 'app', // 'app' | 'runtime' | 'request'
     containerLogsLoaded: false
 };
