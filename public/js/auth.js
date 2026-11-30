@@ -2,14 +2,10 @@ import { state } from './state.js';
 import { EMAIL_REGEX } from './utils.js';
 import { parseJsonSafe } from './api.js';
 
-let headerTitle;
 let engineStatusPill;
 let userAccountBar;
 let userEmailLabel;
 let logoutBtn;
-let authView;
-let workspaceView;
-let projectDetailView;
 let bottomBuildConsole;
 
 let authTabs;
@@ -33,6 +29,7 @@ let otpVerifyBtn;
 let resendOtpBtn;
 let backToLoginBtn;
 
+let navigateTo = () => {};
 let onEnterWorkspace = async () => {};
 let onPollTick = async () => {};
 let onLeaveWorkspace = () => {};
@@ -150,17 +147,15 @@ export function showAuthGate(message = '') {
     resetPasswordVisibility();
     clearOtpNotice();
 
-    headerTitle.textContent = 'Sign In';
     userEmailLabel.textContent = '';
     userAccountBar.classList.add('hidden');
     engineStatusPill.classList.add('hidden');
-    workspaceView.classList.add('hidden');
-    projectDetailView.classList.add('hidden');
     bottomBuildConsole.classList.add('hidden');
     otpBox.classList.add('hidden');
     authTabs.classList.remove('hidden');
     authForm.classList.remove('hidden');
-    authView.classList.remove('hidden');
+
+    navigateTo('auth', 'Sign In');
 
     if (message) {
         showAuthError(message);
@@ -169,22 +164,29 @@ export function showAuthGate(message = '') {
     }
 }
 
+export async function performLogout() {
+    if (logoutBtn) logoutBtn.disabled = true;
+    try {
+        await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    } finally {
+        if (logoutBtn) logoutBtn.disabled = false;
+        showAuthGate();
+    }
+}
+
 async function enterWorkspace(user) {
     state.currentUser = user;
     userEmailLabel.textContent = user.email;
-    headerTitle.textContent = 'Deployment Workspace';
 
-    authView.classList.add('hidden');
-    projectDetailView.classList.add('hidden');
-    workspaceView.classList.remove('hidden');
     userAccountBar.classList.remove('hidden');
     engineStatusPill.classList.remove('hidden');
+    navigateTo('dashboard', 'Deployment Workspace');
 
     await onEnterWorkspace();
 
     if (state.pollTimer) clearInterval(state.pollTimer);
     state.pollTimer = setInterval(async () => {
-        if (!state.currentUser) return;
+        if (!state.currentUser || !state.autoPollEnabled) return;
         await onPollTick();
     }, 2500);
 }
@@ -208,14 +210,10 @@ export async function checkAuthOnLoad() {
 }
 
 export function initAuthModule(callbacks = {}) {
-    headerTitle = document.getElementById('headerTitle');
     engineStatusPill = document.getElementById('engineStatusPill');
     userAccountBar = document.getElementById('userAccountBar');
     userEmailLabel = document.getElementById('userEmailLabel');
     logoutBtn = document.getElementById('logoutBtn');
-    authView = document.getElementById('authView');
-    workspaceView = document.getElementById('workspaceView');
-    projectDetailView = document.getElementById('projectDetailView');
     bottomBuildConsole = document.getElementById('bottomBuildConsole');
 
     authTabs = document.getElementById('authTabs');
@@ -239,6 +237,7 @@ export function initAuthModule(callbacks = {}) {
     resendOtpBtn = document.getElementById('resendOtpBtn');
     backToLoginBtn = document.getElementById('backToLoginBtn');
 
+    navigateTo = callbacks.navigateTo || (() => {});
     onEnterWorkspace = callbacks.onEnterWorkspace || (async () => {});
     onPollTick = callbacks.onPollTick || (async () => {});
     onLeaveWorkspace = callbacks.onLeaveWorkspace || (() => {});
@@ -317,9 +316,7 @@ export function initAuthModule(callbacks = {}) {
             }
         }
 
-        if (hasError) {
-            return;
-        }
+        if (hasError) return;
 
         authSubmitBtn.disabled = true;
         authSubmitBtn.textContent = state.authMode === 'login' ? 'Signing in...' : 'Creating account...';
@@ -436,14 +433,5 @@ export function initAuthModule(callbacks = {}) {
     });
 
     backToLoginBtn.addEventListener('click', closeOtpStepToLogin);
-
-    logoutBtn.addEventListener('click', async () => {
-        logoutBtn.disabled = true;
-        try {
-            await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
-        } finally {
-            logoutBtn.disabled = false;
-            showAuthGate();
-        }
-    });
+    logoutBtn.addEventListener('click', performLogout);
 }

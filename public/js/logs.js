@@ -5,6 +5,7 @@ import { parseJsonSafe, handleUnauthorized } from './api.js';
 let bottomBuildConsole;
 let bottomBuildBadge;
 let bottomBuildTerminal;
+let projectLogModeTabs;
 let detailLogsSubtitle;
 let detailLogsTail;
 let loadContainerLogsBtn;
@@ -43,18 +44,21 @@ export function renderPipelineLogs(terminalEl, rawLogs, status) {
     const html = lines.map((line, idx) => {
         const isLast = idx === lines.length - 1;
         const nextLine = lines[idx + 1] || '';
-        const isFailLine = /\[FAILED\]/i.test(line);
-        const isDoneLine = /\[DONE\]/i.test(line);
-        const nextIsFail = /\[FAILED\]/i.test(nextLine);
+        const upperLine = line.toUpperCase();
+        const upperNext = nextLine.toUpperCase();
+
+        const isFailLine = upperLine.includes('[FAILED]');
+        const isDoneLine = upperLine.includes('[DONE]');
+        const nextIsFail = upperNext.includes('[FAILED]');
 
         let lineState = 'success';
         if (isFailLine) {
             lineState = 'error';
-        } else if (nextIsFail && /\.{3}$/.test(line.trim())) {
+        } else if (nextIsFail && line.trim().endsWith('...')) {
             lineState = 'error';
         } else if (normalizedStatus === 'building' && isLast && !isDoneLine) {
             lineState = 'running';
-        } else if (normalizedStatus === 'failed' && isLast) {
+        } else if (normalizedStatus === 'failed' && isLast && !isDoneLine) {
             lineState = 'error';
         }
 
@@ -101,24 +105,64 @@ export function renderPlainLogs(terminalEl, rawLogs) {
     }
 }
 
-export function resetDetailLogsUI() {
-    state.containerLogsLoaded = false;
-    loadContainerLogsBtn.textContent = 'Load Container Logs';
-    detailLogsSubtitle.textContent = 'Live application stdout/stderr inside the container (loaded on demand)';
+function updateLogModeUI(mode) {
+    state.activeLogMode = mode;
+
+    if (projectLogModeTabs) {
+        projectLogModeTabs.querySelectorAll('.log-tab[data-log-mode]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.logMode === mode);
+        });
+    }
+
+    if (detailLogsTail) {
+        detailLogsTail.classList.toggle('hidden', mode === 'runtime');
+    }
+
+    if (mode === 'app') {
+        detailLogsSubtitle.textContent = 'Live application stdout/stderr inside the container (loaded on demand)';
+        loadContainerLogsBtn.textContent = state.containerLogsLoaded ? 'Refresh App Logs' : 'Load App Logs';
+    } else if (mode === 'runtime') {
+        detailLogsSubtitle.textContent = 'Build & deployment pipeline output for this service';
+        loadContainerLogsBtn.textContent = 'Refresh Build Logs';
+    } else {
+        detailLogsSubtitle.textContent = 'HTTP reverse proxy access logs routed through Caddy';
+        loadContainerLogsBtn.textContent = 'Load Request Logs';
+    }
+}
+
+export function setProjectLogMode(mode, autoFetch = true) {
+    const valid = ['app', 'runtime', 'request'].includes(mode) ? mode : 'app';
+    updateLogModeUI(valid);
     delete detailLogsTerminal.dataset.renderKey;
-    renderPlainLogs(
-        detailLogsTerminal,
-        'Click "Load Container Logs" to fetch stdout/stderr from inside the container.'
-    );
+
+    if (autoFetch && state.activeDetailProject) {
+        fetchContainerLogsOnDemand();
+    }
+}
+
+export function resetDetailLogsUI(isStatic = false) {
+    state.containerLogsLoaded = false;
+    const defaultMode = isStatic ? 'runtime' : 'app';
+    updateLogModeUI(defaultMode);
+    delete detailLogsTerminal.dataset.renderKey;
+
+    const placeholder = isStatic
+        ? 'Static site — click "Refresh Build Logs" to inspect the latest build pipeline output.'
+        : 'Click "Load App Logs" to fetch stdout/stderr from inside the container.';
+    renderPlainLogs(detailLogsTerminal, placeholder);
 }
 
 export function clearAllLogTerminals() {
-    detailLogsTerminal.textContent = '';
-    bottomBuildTerminal.textContent = '';
-    delete detailLogsTerminal.dataset.renderKey;
-    delete detailLogsTerminal.dataset.rawLogs;
-    delete bottomBuildTerminal.dataset.renderKey;
-    delete bottomBuildTerminal.dataset.rawLogs;
+    if (detailLogsTerminal) {
+        detailLogsTerminal.textContent = '';
+        delete detailLogsTerminal.dataset.renderKey;
+        delete detailLogsTerminal.dataset.rawLogs;
+    }
+    if (bottomBuildTerminal) {
+        bottomBuildTerminal.textContent = '';
+        delete bottomBuildTerminal.dataset.renderKey;
+        delete bottomBuildTerminal.dataset.rawLogs;
+    }
 }
 
 export async function fetchContainerLogsOnDemand() {
@@ -126,14 +170,69 @@ export async function fetchContainerLogsOnDemand() {
     const srv = state.cachedProjects.find(
         (p) => (p.general?.name || p.name) === state.activeDetailProject
     );
-    if (srv && isStaticService(srv)) return;
+    const isStatic = Boolean(srv && isStaticService(srv));
+    const mode = state.activeLogMode;
 
-    const tail = Number(detailLogsTail?.value || 200);
+    if (mode === 'app' && isStatic) {
+        detailLogsSubtitle.textContent = 'Static websites run directly via Caddy (no runtime container stdout/stderr)';
+        renderPlainLogs(
+            detailLogsTerminal,
+            'This is a static workload served by Caddy. Switch to "Runtime / Build Logs" to view the build output.'
+        );
+        return;
+    }
+
     loadContainerLogsBtn.disabled = true;
     loadContainerLogsBtn.textContent = 'Loading...';
     delete detailLogsTerminal.dataset.renderKey;
 
     try {
+        if (mode === 'runtime') {
+            const res = await fetch(
+                `/api/services/${encodeURIComponent(state.activeDetailProject)}/build-logs`,
+                { credentials: 'same-origin' }
+            );
+            if (handleUnauthorized(res)) return;
+            const data = await parseJsonSafe(res);
+            if (!res.ok) {
+                renderPlainLogs(detailLogsTerminal, data.error || 'Unable to load build logs.');
+                return;
+            }
+            state.containerLogsLoaded = true;
+            const timeLabel = new Date().toLocaleTimeString();
+            detailLogsSubtitle.textContent = `Pipeline status: ${data.status || 'unknown'} · Last fetched at ${timeLabel}`;
+            renderPipelineLogs(detailLogsTerminal, data.logs || '', data.status || 'live');
+            return;
+        }
+
+        if (mode === 'request') {
+            const tail = Number(detailLogsTail?.value || 200);
+            const res = await fetch(
+                `/api/services/${encodeURIComponent(state.activeDetailProject)}/request-logs?tail=${encodeURIComponent(tail)}`,
+                { credentials: 'same-origin' }
+            );
+            if (handleUnauthorized(res)) return;
+            if (res.status === 404) {
+                detailLogsSubtitle.textContent = 'Caddy HTTP request log streaming is scheduled for Phase 4';
+                renderPlainLogs(
+                    detailLogsTerminal,
+                    'Request logs endpoint (/api/services/:name/request-logs) is not enabled on the backend yet.\nOnce Caddy access logging is wired in Phase 4, live HTTP requests will appear here.'
+                );
+                return;
+            }
+            const data = await parseJsonSafe(res);
+            if (!res.ok) {
+                renderPlainLogs(detailLogsTerminal, data.error || 'Failed to load request logs.');
+                return;
+            }
+            state.containerLogsLoaded = true;
+            detailLogsSubtitle.textContent = `HTTP access logs · Last fetched at ${new Date().toLocaleTimeString()}`;
+            renderPlainLogs(detailLogsTerminal, data.logs || 'No HTTP requests logged yet.');
+            return;
+        }
+
+        // Default: mode === 'app'
+        const tail = Number(detailLogsTail?.value || 200);
         const res = await fetch(
             `/api/services/${encodeURIComponent(state.activeDetailProject)}/logs?tail=${encodeURIComponent(tail)}`,
             { credentials: 'same-origin' }
@@ -160,10 +259,10 @@ export async function fetchContainerLogsOnDemand() {
                 : (data.message || 'Container is running, but no stdout/stderr output has been written yet.')
         );
     } catch (err) {
-        renderPlainLogs(detailLogsTerminal, `Error loading container logs: ${err.message}`);
+        renderPlainLogs(detailLogsTerminal, `Error loading logs: ${err.message}`);
     } finally {
         loadContainerLogsBtn.disabled = false;
-        loadContainerLogsBtn.textContent = state.containerLogsLoaded ? 'Refresh Logs' : 'Load Container Logs';
+        updateLogModeUI(state.activeLogMode);
     }
 }
 
@@ -197,13 +296,30 @@ export function initLogsModule() {
     bottomBuildConsole = document.getElementById('bottomBuildConsole');
     bottomBuildBadge = document.getElementById('bottomBuildBadge');
     bottomBuildTerminal = document.getElementById('bottomBuildTerminal');
+    projectLogModeTabs = document.getElementById('projectLogModeTabs');
     detailLogsSubtitle = document.getElementById('detailLogsSubtitle');
     detailLogsTail = document.getElementById('detailLogsTail');
     loadContainerLogsBtn = document.getElementById('loadContainerLogsBtn');
     copyLogsBtn = document.getElementById('copyLogsBtn');
     detailLogsTerminal = document.getElementById('detailLogsTerminal');
 
+    if (projectLogModeTabs) {
+        projectLogModeTabs.addEventListener('click', (e) => {
+            const btn = e.target.closest('.log-tab[data-log-mode]');
+            if (!btn) return;
+            setProjectLogMode(btn.dataset.logMode, true);
+        });
+    }
+
     loadContainerLogsBtn.addEventListener('click', fetchContainerLogsOnDemand);
+
+    if (detailLogsTail) {
+        detailLogsTail.addEventListener('change', () => {
+            if (state.containerLogsLoaded && state.activeLogMode !== 'runtime') {
+                fetchContainerLogsOnDemand();
+            }
+        });
+    }
 
     copyLogsBtn.addEventListener('click', async () => {
         try {

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Mini-PaaS — Deployment Workspace</title>
+    <title>HostShell — Deployment Workspace</title>
     <link rel="stylesheet" href="style.css">
     <link rel="icon" type="image/png" href="favicon.png" />
     <link rel="shortcut icon" type="image/png" href="favicon.png" />
@@ -12,12 +12,16 @@
     <header class="top-bar">
         <div class="header-container">
             <div class="breadcrumb">
-                <span class="badge-type">MINI-PAAS</span>
+                <button type="button" id="brandHomeBtn" class="brand-home-btn" title="Go to Dashboard">
+                    <span class="badge-type">HOSTSHELL</span>
+                </button>
                 <h1 id="headerTitle">Deployment Workspace</h1>
             </div>
             <div class="header-meta">
                 <div id="userAccountBar" class="user-account-bar hidden">
-                    <span id="userEmailLabel" class="user-email-badge"></span>
+                    <button type="button" id="openUserSettingsBtn" class="user-email-btn" title="Open User Settings">
+                        <span id="userEmailLabel" class="user-email-badge"></span>
+                    </button>
                     <button type="button" id="logoutBtn" class="btn-secondary">Sign Out</button>
                 </div>
                 <span class="status-pill hidden" id="engineStatusPill">
@@ -28,7 +32,7 @@
         </div>
     </header>
 
-    <!-- VIEW 0: AUTHENTICATION GATE -->
+    <!-- VIEW 0: LOGIN / AUTHENTICATION GATE -->
     <div id="authView" class="auth-wrapper hidden">
         <section class="panel">
             <div class="panel-header">
@@ -87,7 +91,7 @@
 
                     <div id="otpFeedback" class="feedback-banner err hidden"></div>
 
-                    <button type="submit" id="otpVerifyBtn" class="btn-primary auth-submit">Verify & Continue</button>
+                    <button type="submit" id="otpVerifyBtn" class="btn-primary auth-submit">Verify &amp; Continue</button>
                 </form>
 
                 <div class="otp-actions-row">
@@ -98,29 +102,70 @@
         </section>
     </div>
 
-    <!-- VIEW 1: WORKSPACE & DEPLOYMENT FORM -->
-    <div id="workspaceView" class="page-wrapper hidden">
-        <main class="settings-content">
-            <!-- Deployed Projects Buttons -->
-            <section id="projects" class="panel">
-                <div class="panel-header panel-header-flex">
-                    <div>
-                        <h2>Your Projects</h2>
-                        <p class="panel-subtitle">Select any deployed project to inspect logs, export data, or manage lifecycle</p>
-                    </div>
-                    <button type="button" id="refreshProjectsBtn" class="btn-secondary">Refresh</button>
-                </div>
-                <div id="projectsGrid" class="projects-grid">
-                    <p class="muted">Loading projects...</p>
-                </div>
-            </section>
+    <!-- VIEW 1: USER DASHBOARD (OVERVIEW PROJECTS + NEW PROJECT CTA + USER SETTINGS) -->
+    <div id="workspaceView" class="dashboard-wrapper hidden">
+        <div class="dashboard-topbar">
+            <div>
+                <h2 class="dashboard-heading">Overview Projects</h2>
+                <p class="panel-subtitle">Manage your deployed services, inspect logs, or launch a new workload</p>
+            </div>
+            <div class="dashboard-actions">
+                <button type="button" id="dashUserSettingsBtn" class="btn-secondary">User Settings</button>
+                <button type="button" id="refreshProjectsBtn" class="btn-secondary">Refresh</button>
+                <button type="button" id="openNewProjectBtn" class="btn-primary">+ New Project</button>
+            </div>
+        </div>
 
-            <!-- Deployment Form -->
+        <!-- Quick Overview Metrics -->
+        <div class="overview-stats-grid" id="overviewStatsGrid">
+            <div class="stat-card">
+                <span class="stat-label">Total Projects</span>
+                <span class="stat-value" id="statTotalProjects">0</span>
+            </div>
+            <div class="stat-card">
+                <span class="stat-label">Live / Static</span>
+                <span class="stat-value is-green" id="statLiveProjects">0</span>
+            </div>
+            <div class="stat-card">
+                <span class="stat-label">Maintenance / Building</span>
+                <span class="stat-value is-purple" id="statMaintenanceProjects">0</span>
+            </div>
+            <div class="stat-card">
+                <span class="stat-label">Offline / Failed</span>
+                <span class="stat-value is-red" id="statOfflineProjects">0</span>
+            </div>
+        </div>
+
+        <!-- Overview Projects Panel -->
+        <section id="projects" class="panel">
+            <div class="panel-header panel-header-flex">
+                <div>
+                    <h2>Your Projects</h2>
+                    <p class="panel-subtitle">Select any project to open its dashboard, logs, metrics, and settings</p>
+                </div>
+                <div class="projects-filter-bar">
+                    <input type="text" id="projectSearchInput" class="project-search-input" placeholder="Filter projects..." autocomplete="off">
+                </div>
+            </div>
+            <div id="projectsGrid" class="projects-grid">
+                <p class="muted">Loading projects...</p>
+            </div>
+        </section>
+    </div>
+
+    <!-- VIEW 1B: PLUS FOR NEW PROJECTS (DEPLOYMENT FORM) -->
+    <div id="newProjectView" class="page-wrapper hidden">
+        <main class="settings-content">
+            <div class="subview-topbar">
+                <button type="button" id="backFromNewProjectBtn" class="btn-secondary">← Back to Dashboard</button>
+                <span class="muted">Configure and deploy a new workload</span>
+            </div>
+
             <form id="paas-deploy-form" novalidate>
                 <!-- 1. IDENTITY & COMPUTE PROFILE -->
                 <section id="identity" class="panel">
                     <div class="panel-header">
-                        <h2>Identity & Compute Profile</h2>
+                        <h2>Identity &amp; Compute Profile</h2>
                         <p class="panel-subtitle">Define your workload identifier and execution tier</p>
                     </div>
 
@@ -138,7 +183,7 @@
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="computePlan">Workload Type & Resource Limit</label>
+                            <label for="computePlan">Workload Type &amp; Resource Limit</label>
                             <p>Choose Static Website for HTML/CSS/JS bundles or a containerized tier for backend services.</p>
                         </div>
                         <div class="setting-control">
@@ -156,7 +201,7 @@
                 <!-- 2. REPOSITORY & BUILD PIPELINE -->
                 <section id="source" class="panel">
                     <div class="panel-header">
-                        <h2>Repository & Build Pipeline</h2>
+                        <h2>Repository &amp; Build Pipeline</h2>
                         <p class="panel-subtitle">Connect your public HTTPS Git repository and build instructions</p>
                     </div>
 
@@ -226,7 +271,7 @@
                 <!-- 3. RUNTIME & PROCESS CONTROL (Container workloads only) -->
                 <section id="runtime" class="panel">
                     <div class="panel-header">
-                        <h2>Runtime & Process Control</h2>
+                        <h2>Runtime &amp; Process Control</h2>
                         <p class="panel-subtitle">Startup hooks, execution entrypoint, and internal port binding</p>
                     </div>
 
@@ -273,7 +318,7 @@
                 <!-- 4. ENVIRONMENT & SECRETS (Container workloads only) -->
                 <section id="environment" class="panel">
                     <div class="panel-header">
-                        <h2>Environment & Secrets</h2>
+                        <h2>Environment &amp; Secrets</h2>
                         <p class="panel-subtitle">Provision a database and inject runtime variables securely into the workload</p>
                     </div>
 
@@ -327,7 +372,7 @@
                 <!-- 5. ROUTING & AVAILABILITY -->
                 <section id="routing" class="panel">
                     <div class="panel-header">
-                        <h2>Routing & Availability</h2>
+                        <h2>Routing &amp; Availability</h2>
                         <p class="panel-subtitle">Optional custom domain mapping and traffic state</p>
                     </div>
 
@@ -388,9 +433,8 @@
 
         <aside class="right-nav">
             <nav id="section-nav">
-                <a href="#projects" class="nav-link active">Your Projects</a>
-                <a href="#identity" class="nav-link">Identity & Tier</a>
-                <a href="#source" class="nav-link">Source & Build</a>
+                <a href="#identity" class="nav-link active">Identity &amp; Tier</a>
+                <a href="#source" class="nav-link">Source &amp; Build</a>
                 <a href="#runtime" class="nav-link" id="nav-runtime">Runtime</a>
                 <a href="#environment" class="nav-link" id="nav-environment">Environment</a>
                 <a href="#routing" class="nav-link">Routing</a>
@@ -398,11 +442,11 @@
         </aside>
     </div>
 
-    <!-- VIEW 2: DEDICATED PROJECT MANAGEMENT VIEW -->
+    <!-- VIEW 2: PROJECT DASHBOARD -->
     <div id="projectDetailView" class="detail-wrapper hidden">
         <div class="detail-topbar">
             <div class="detail-identity">
-                <button type="button" id="backToWorkspaceBtn" class="btn-secondary">← All Projects</button>
+                <button type="button" id="backToWorkspaceBtn" class="btn-secondary">← Dashboard</button>
                 <span id="detailName" class="detail-title">project</span>
                 <span id="detailStatusBadge" class="state-badge">unknown</span>
                 <span id="detailTierBadge" class="tier-chip">standard</span>
@@ -410,88 +454,507 @@
             </div>
             <div class="detail-actions">
                 <a id="detailPreviewLink" class="preview-link hidden" href="#" target="_blank" rel="noopener">Open Live Preview ↗</a>
+                <button type="button" id="detailManualDeployBtn" class="btn-primary btn-compact">Manual Deploy</button>
                 <button type="button" id="detailRefreshBtn" class="btn-secondary">Refresh</button>
+                <button type="button" id="projectMenuToggleBtn" class="btn-secondary btn-hamburger" aria-label="Open Project Menu" aria-expanded="false">☰ Menu</button>
             </div>
         </div>
 
         <div id="detailErrorBanner" class="feedback-banner err hidden"></div>
+        <div id="detailActionBanner" class="feedback-banner hidden"></div>
 
-        <!-- Project Logs -->
-        <section id="detailLogsPanel" class="panel">
-            <div class="panel-header panel-header-flex">
-                <div>
-                    <h2>Container Logs</h2>
-                    <p id="detailLogsSubtitle" class="panel-subtitle">
-                        Live application stdout/stderr inside the container (loaded on demand)
-                    </p>
+        <!-- STATUS / RUNTIME / UPDATED STRIP -->
+        <div class="project-meta-strip">
+            <div class="meta-card">
+                <div class="meta-card-head">
+                    <span class="meta-card-label">STATUS</span>
+                    <button type="button" id="detailMaintenanceBtn" class="btn-chip">503 Maintenance: OFF</button>
                 </div>
-                <div class="log-tabs">
-                    <select id="detailLogsTail" style="width:auto; padding:0.35rem 0.6rem; font-size:12px;">
-                        <option value="100">Last 100 lines</option>
-                        <option value="200" selected>Last 200 lines</option>
-                        <option value="500">Last 500 lines</option>
-                    </select>
-                    <button type="button" id="loadContainerLogsBtn" class="btn-secondary">Load Container Logs</button>
-                    <button type="button" id="copyLogsBtn" class="btn-secondary">Copy</button>
-                </div>
-            </div>
-            <div class="logs-section">
-                <pre id="detailLogsTerminal" class="terminal-box">Click "Load Container Logs" to fetch stdout/stderr from inside the container.</pre>
-            </div>
-        </section>
-
-        <!-- Lifecycle & Data Export -->
-        <section class="panel">
-            <div class="panel-header">
-                <h2>Operations & Data</h2>
-                <p class="panel-subtitle">Runtime controls and database snapshot downloads</p>
+                <div class="meta-card-value" id="detailMetaStatusText">Offline</div>
+                <span class="meta-card-sub" id="detailMetaStatusSub">Traffic routing state</span>
             </div>
 
-            <div class="setting-row">
-                <div class="setting-info">
-                    <label>Restart Runtime</label>
-                    <p>Gracefully restart the active container without rebuilding the image.</p>
+            <div class="meta-card">
+                <div class="meta-card-head">
+                    <span class="meta-card-label">RUNTIME</span>
+                    <button type="button" id="detailQuickRestartBtn" class="btn-chip">Restart</button>
                 </div>
-                <div class="setting-control">
-                    <button type="button" id="detailRestartBtn" class="btn-secondary">Restart Instance</button>
-                    <span class="hint" id="detailRestartFeedback"></span>
-                </div>
+                <div class="meta-card-value" id="detailMetaRuntimeText">Standard · Container</div>
+                <span class="meta-card-sub" id="detailMetaRuntimeSub">Port 3000 · paas-net</span>
             </div>
 
-            <div class="setting-row">
-                <div class="setting-info">
-                    <label>Database Backup Export</label>
-                    <p>Download a backup archive if this project stores an embedded SQLite database (<code>.db</code> / <code>.sqlite</code>).</p>
+            <div class="meta-card">
+                <div class="meta-card-head">
+                    <span class="meta-card-label">UPDATED</span>
+                    <span class="meta-card-tag" id="detailActiveSectionTag">LOGS</span>
                 </div>
-                <div class="setting-control">
-                    <button type="button" id="detailExportDbBtn" class="btn-secondary">Download Database Backup</button>
-                    <span class="hint" id="detailDbFeedback"></span>
-                </div>
+                <div class="meta-card-value" id="detailMetaUpdatedText">—</div>
+                <span class="meta-card-sub" id="detailMetaUpdatedSub">Latest deployment activity</span>
             </div>
-        </section>
+        </div>
 
-        <!-- Danger Zone -->
-        <section class="panel panel-danger">
-            <div class="panel-header">
-                <h2>Danger Zone</h2>
-                <p class="panel-subtitle">Irreversible destructive actions for this workload</p>
-            </div>
-
-            <div class="setting-row">
-                <div class="setting-info">
-                    <label>Delete Project Permanently</label>
-                    <p>Stops and removes the container, clears routing rules, and deletes build files from disk.</p>
-                </div>
-                <div class="setting-control danger-confirm-group">
-                    <small class="hint">Type <code id="deleteConfirmSlug">project</code> below to confirm deletion:</small>
-                    <div class="danger-confirm-row">
-                        <input type="text" id="deleteConfirmInput" placeholder="Enter project slug" autocomplete="off">
-                        <button type="button" id="detailDeleteBtn" class="btn-danger" disabled>Delete Permanently</button>
+        <!-- SUBVIEW 2A: LOGS (APP / RUNTIME / REQUEST) -->
+        <div id="projectSectionLogs">
+            <section id="detailLogsPanel" class="panel">
+                <div class="panel-header panel-header-flex">
+                    <div>
+                        <div class="log-mode-tabs" id="projectLogModeTabs">
+                            <button type="button" class="log-tab active" data-log-mode="app">App Logs</button>
+                            <button type="button" class="log-tab" data-log-mode="runtime">Runtime / Build Logs</button>
+                            <button type="button" class="log-tab" data-log-mode="request">Request Logs</button>
+                        </div>
+                        <p id="detailLogsSubtitle" class="panel-subtitle" style="margin-top:0.45rem;">
+                            Live application stdout/stderr inside the container (loaded on demand)
+                        </p>
                     </div>
-                    <span class="field-error" id="err-deleteConfirm"></span>
+                    <div class="log-tabs">
+                        <select id="detailLogsTail" style="width:auto; padding:0.35rem 0.6rem; font-size:12px;">
+                            <option value="100">Last 100 lines</option>
+                            <option value="200" selected>Last 200 lines</option>
+                            <option value="500">Last 500 lines</option>
+                        </select>
+                        <button type="button" id="loadContainerLogsBtn" class="btn-secondary">Load Container Logs</button>
+                        <button type="button" id="copyLogsBtn" class="btn-secondary">Copy</button>
+                    </div>
                 </div>
+                <div class="logs-section">
+                    <pre id="detailLogsTerminal" class="terminal-box">Click "Load Container Logs" to fetch stdout/stderr from inside the container.</pre>
+                </div>
+            </section>
+        </div>
+
+        <!-- SUBVIEW 2B: METRICS -->
+        <div id="projectSectionMetrics" class="hidden">
+            <section class="panel">
+                <div class="panel-header panel-header-flex">
+                    <div>
+                        <h2>Container Metrics</h2>
+                        <p class="panel-subtitle">Resource allocation and execution limits for this service</p>
+                    </div>
+                    <button type="button" class="btn-secondary" data-project-nav="logs">← Back to Logs</button>
+                </div>
+                <div class="metrics-grid">
+                    <div class="metric-tile">
+                        <span class="meta-card-label">ALLOCATED RAM LIMIT</span>
+                        <div class="metric-big" id="metricRamLimit">512 MB</div>
+                        <span class="muted">Enforced via Docker cgroups</span>
+                    </div>
+                    <div class="metric-tile">
+                        <span class="meta-card-label">ALLOCATED CPU LIMIT</span>
+                        <div class="metric-big" id="metricCpuLimit">1.0 vCPU</div>
+                        <span class="muted">Compute tier quota</span>
+                    </div>
+                    <div class="metric-tile">
+                        <span class="meta-card-label">NETWORK ISOLATION</span>
+                        <div class="metric-big" id="metricNetName">paas-net</div>
+                        <span class="muted">Proxied through Caddy</span>
+                    </div>
+                    <div class="metric-tile">
+                        <span class="meta-card-label">SERVICE STATE</span>
+                        <div class="metric-big" id="metricStateText">Unknown</div>
+                        <span class="muted" id="metricStateNote">Synced on refresh</span>
+                    </div>
+                </div>
+            </section>
+        </div>
+
+        <!-- SUBVIEW 2C: PROJECT SETTINGS (GENERAL / BUILD / DEPLOY / ENV OR SECRET FILE) -->
+        <div id="projectSectionSettings" class="hidden">
+            <div class="settings-subnav-bar">
+                <div class="settings-subtabs" id="projectSettingsTabs">
+                    <button type="button" class="settings-subtab active" data-settings-tab="general">General</button>
+                    <button type="button" class="settings-subtab" data-settings-tab="build">Build</button>
+                    <button type="button" class="settings-subtab" data-settings-tab="deploy">Deploy</button>
+                    <button type="button" class="settings-subtab" data-settings-tab="env">Env or Secret File</button>
+                </div>
+                <button type="button" class="btn-secondary" data-project-nav="logs">← Back to Logs</button>
             </div>
-        </section>
+
+            <!-- Settings Tab: GENERAL -->
+            <div id="projSetTab-general">
+                <section class="panel">
+                    <div class="panel-header">
+                        <h2>General Settings</h2>
+                        <p class="panel-subtitle">Workload identity, availability state, and database snapshot export</p>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Maintenance Mode (HTTP 503)</label>
+                            <p>Pause incoming traffic with a clean 503 Maintenance page without deleting your container.</p>
+                        </div>
+                        <div class="setting-control toggle-wrapper">
+                            <label class="switch">
+                                <input type="checkbox" id="detailMaintenanceToggle">
+                                <span class="slider"></span>
+                            </label>
+                            <span id="detailMaintenanceLabel" class="toggle-label">Disabled (Live traffic)</span>
+                        </div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Database Backup Export</label>
+                            <p>Download a backup archive if this project stores an embedded SQLite database (<code>.db</code> / <code>.sqlite</code>).</p>
+                        </div>
+                        <div class="setting-control">
+                            <button type="button" id="detailExportDbBtn" class="btn-secondary">Download Database Backup</button>
+                            <span class="hint" id="detailDbFeedback"></span>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="panel panel-danger">
+                    <div class="panel-header">
+                        <h2>Danger Zone</h2>
+                        <p class="panel-subtitle">Irreversible destructive actions for this workload</p>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Delete Project Permanently</label>
+                            <p>Stops and removes the container, clears routing rules, and deletes build files from disk.</p>
+                        </div>
+                        <div class="setting-control danger-confirm-group">
+                            <small class="hint">Type <code id="deleteConfirmSlug">project</code> below to confirm deletion:</small>
+                            <div class="danger-confirm-row">
+                                <input type="text" id="deleteConfirmInput" placeholder="Enter project slug" autocomplete="off">
+                                <button type="button" id="detailDeleteBtn" class="btn-danger" disabled>Delete Permanently</button>
+                            </div>
+                            <span class="field-error" id="err-deleteConfirm"></span>
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            <!-- Settings Tab: BUILD -->
+            <div id="projSetTab-build" class="hidden">
+                <section class="panel">
+                    <div class="panel-header">
+                        <h2>Build Configuration</h2>
+                        <p class="panel-subtitle">Repository source, branch, root directory, and build step</p>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="editRepoUrl">Git Source URL</label>
+                            <p>Repository cloned when rebuilding this project.</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="url" id="editRepoUrl" placeholder="https://github.com/user/repo.git">
+                        </div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="editBranch">Target Branch</label>
+                            <p>Branch checked out on Manual Deploy.</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="editBranch" placeholder="main">
+                        </div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="editRootDir">Working Subdirectory</label>
+                            <p>Leave empty for repository root.</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="editRootDir" placeholder="e.g. api">
+                        </div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="editBuildCommand">Build Command</label>
+                            <p>Executed during Docker build or static asset compilation.</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="editBuildCommand" placeholder="npm install">
+                        </div>
+                    </div>
+
+                    <div class="setting-row" id="editPublishDirRow">
+                        <div class="setting-info">
+                            <label for="editPublishDir">Publish Directory</label>
+                            <p>Static sites only (e.g. <code>.</code> or <code>dist</code>).</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="editPublishDir" placeholder=".">
+                        </div>
+                    </div>
+
+                    <div class="panel-footer-actions">
+                        <span class="hint" id="editBuildFeedback"></span>
+                        <button type="button" id="saveBuildSettingsBtn" class="btn-primary btn-compact">Save Build Settings</button>
+                    </div>
+                </section>
+            </div>
+
+            <!-- Settings Tab: DEPLOY -->
+            <div id="projSetTab-deploy" class="hidden">
+                <section class="panel">
+                    <div class="panel-header">
+                        <h2>Deploy &amp; Runtime Controls</h2>
+                        <p class="panel-subtitle">Startup commands, internal port, and container lifecycle actions</p>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Restart Runtime</label>
+                            <p>Gracefully restart the active container without rebuilding the image.</p>
+                        </div>
+                        <div class="setting-control">
+                            <button type="button" id="detailRestartBtn" class="btn-secondary">Restart Instance</button>
+                            <span class="hint" id="detailRestartFeedback"></span>
+                        </div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="editPreDeployCommand">Pre-Launch Hook</label>
+                            <p>Command executed prior to starting the app process.</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="editPreDeployCommand" placeholder="e.g. npx prisma migrate deploy">
+                        </div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="editStartCommand">Entrypoint Command</label>
+                            <p>Process start command inside the container.</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="editStartCommand" placeholder="node server.js">
+                        </div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="editInternalPort">Application Listen Port</label>
+                            <p>Internal TCP port exposed to Caddy over <code>paas-net</code>.</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="number" id="editInternalPort" min="80" max="65535" placeholder="3000">
+                        </div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="editCustomDomain">Custom Hostname</label>
+                            <p>Optional custom FQDN mapped in Caddy.</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="editCustomDomain" placeholder="e.g. app.example.com">
+                        </div>
+                    </div>
+
+                    <div class="panel-footer-actions">
+                        <span class="hint" id="editDeployFeedback"></span>
+                        <button type="button" id="saveDeploySettingsBtn" class="btn-primary btn-compact">Save Deploy Settings</button>
+                    </div>
+                </section>
+            </div>
+
+            <!-- Settings Tab: ENV OR SECRET FILE -->
+            <div id="projSetTab-env" class="hidden">
+                <section class="panel">
+                    <div class="panel-header panel-header-flex">
+                        <div>
+                            <h2>Environment Variables &amp; Secret File</h2>
+                            <p class="panel-subtitle">Manage runtime secrets safely (existing secret values stay masked on backend)</p>
+                        </div>
+                        <div class="log-tabs">
+                            <button type="button" id="envModeKvBtn" class="log-tab active">Key / Value</button>
+                            <button type="button" id="envModeRawBtn" class="log-tab">.env Secret File</button>
+                        </div>
+                    </div>
+
+                    <div class="setting-row single-col" id="editEnvKvWrap">
+                        <div id="editEnvList" class="env-list"></div>
+                        <button type="button" id="editAddEnvBtn" class="btn-secondary">+ Add Variable</button>
+                    </div>
+
+                    <div class="setting-row single-col hidden" id="editEnvRawWrap">
+                        <label for="editEnvRawTextarea" class="muted">Paste KEY=VALUE pairs (one per line):</label>
+                        <textarea id="editEnvRawTextarea" class="env-raw-textarea" rows="8" placeholder="NODE_ENV=production&#10;API_KEY=your_secret_value"></textarea>
+                    </div>
+
+                    <div class="panel-footer-actions">
+                        <span class="hint" id="editEnvFeedback"></span>
+                        <button type="button" id="saveEnvSettingsBtn" class="btn-primary btn-compact">Save Environment</button>
+                    </div>
+                </section>
+            </div>
+        </div>
+
+        <!-- HAMBURGER DRAWER OVERLAY -->
+        <div id="projectDrawerBackdrop" class="drawer-backdrop hidden"></div>
+        <aside id="projectDrawer" class="project-drawer hidden" aria-label="Project Navigation">
+            <div class="drawer-header">
+                <div>
+                    <span class="badge-type">PROJECT MENU</span>
+                    <div id="drawerProjectName" class="drawer-project-name">project</div>
+                </div>
+                <button type="button" id="closeProjectDrawerBtn" class="btn-icon-remove" aria-label="Close Menu">✕</button>
+            </div>
+
+            <nav class="drawer-nav">
+                <div class="drawer-group-label">Monitor</div>
+                <button type="button" class="drawer-item active" data-drawer-target="logs">Logs (App / Runtime / Request)</button>
+                <button type="button" class="drawer-item" data-drawer-target="metrics">Metrics</button>
+
+                <div class="drawer-group-label">Settings</div>
+                <button type="button" class="drawer-item" data-drawer-target="settings:general">General</button>
+                <button type="button" class="drawer-item" data-drawer-target="settings:build">Build</button>
+                <button type="button" class="drawer-item" data-drawer-target="settings:deploy">Deploy</button>
+                <button type="button" class="drawer-item" data-drawer-target="settings:env">Env or Secret File</button>
+
+                <div class="drawer-group-label">Quick Lifecycle</div>
+                <button type="button" class="drawer-item drawer-item-warn" id="drawerSuspendBtn">Suspend (503 Maintenance)</button>
+            </nav>
+        </aside>
+    </div>
+
+    <!-- VIEW 3: USER SETTINGS (PROFILE / APPEARANCE / ACC SECURITY / OTHER SETTINGS) -->
+    <div id="userSettingsView" class="detail-wrapper hidden">
+        <div class="detail-topbar">
+            <div class="detail-identity">
+                <button type="button" id="backFromUserSettingsBtn" class="btn-secondary">← Dashboard</button>
+                <span class="detail-title">User Settings</span>
+            </div>
+        </div>
+
+        <div class="user-settings-layout">
+            <aside class="user-settings-nav" id="userSettingsNav">
+                <button type="button" class="user-nav-btn active" data-user-tab="profile">Profile</button>
+                <button type="button" class="user-nav-btn" data-user-tab="appearance">Appearance</button>
+                <button type="button" class="user-nav-btn" data-user-tab="security">Account Security</button>
+                <button type="button" class="user-nav-btn" data-user-tab="other">Other Settings</button>
+            </aside>
+
+            <div class="user-settings-content">
+                <!-- Profile -->
+                <section class="panel" id="userTab-profile">
+                    <div class="panel-header">
+                        <h2>Profile</h2>
+                        <p class="panel-subtitle">Your HostShell workspace account details</p>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Account Email</label>
+                            <p>Verified identity tied to your projects and deployments.</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="profileEmailInput" readonly>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Active Projects</label>
+                            <p>Total workloads currently owned by this account.</p>
+                        </div>
+                        <div class="setting-control">
+                            <span class="tier-chip" id="profileProjectCount">0 projects</span>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Appearance -->
+                <section class="panel hidden" id="userTab-appearance">
+                    <div class="panel-header">
+                        <h2>Appearance</h2>
+                        <p class="panel-subtitle">Personalize terminal readability and workspace density (saved locally)</p>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="prefTerminalFontSize">Terminal Font Size</label>
+                            <p>Adjust font size for build and container log consoles.</p>
+                        </div>
+                        <div class="setting-control">
+                            <select id="prefTerminalFontSize">
+                                <option value="11px">Compact (11px)</option>
+                                <option value="12px" selected>Default (12px)</option>
+                                <option value="13.5px">Comfortable (13.5px)</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="prefAccentColor">Accent Highlight</label>
+                            <p>Primary highlight color for interactive focus and tiles.</p>
+                        </div>
+                        <div class="setting-control">
+                            <select id="prefAccentColor">
+                                <option value="#8b5cf6" selected>Violet (Default)</option>
+                                <option value="#10b981">Terminal Green</option>
+                                <option value="#3b82f6">Electric Blue</option>
+                                <option value="#f59e0b">Amber</option>
+                            </select>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Account Security -->
+                <section class="panel hidden" id="userTab-security">
+                    <div class="panel-header">
+                        <h2>Account Security</h2>
+                        <p class="panel-subtitle">Session management and authentication controls</p>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Email OTP Verification</label>
+                            <p>Your account is protected with 6-digit email verification on registration.</p>
+                        </div>
+                        <div class="setting-control">
+                            <span class="state-badge live">VERIFIED</span>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Active Session</label>
+                            <p>Sign out immediately from this browser session.</p>
+                        </div>
+                        <div class="setting-control">
+                            <button type="button" id="securitySignOutBtn" class="btn-secondary">Sign Out Now</button>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Other Settings -->
+                <section class="panel hidden" id="userTab-other">
+                    <div class="panel-header">
+                        <h2>Other Settings</h2>
+                        <p class="panel-subtitle">Workspace behavior and account lifecycle</p>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Auto-Refresh Dashboard</label>
+                            <p>Automatically poll project statuses every 2.5 seconds.</p>
+                        </div>
+                        <div class="setting-control toggle-wrapper">
+                            <label class="switch">
+                                <input type="checkbox" id="prefAutoPoll" checked>
+                                <span class="slider"></span>
+                            </label>
+                            <span id="prefAutoPollLabel" class="toggle-label">Enabled</span>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Delete Account</label>
+                            <p>Permanently delete your account and all associated containers, routes, and databases.</p>
+                        </div>
+                        <div class="setting-control">
+                            <button type="button" id="deleteAccountBtn" class="btn-danger">Delete User Account</button>
+                            <span class="hint" id="deleteAccountFeedback"></span>
+                        </div>
+                    </div>
+                </section>
+            </div>
+        </div>
     </div>
 
     <script type="module" src="js/main.js"></script>
