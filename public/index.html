@@ -28,8 +28,6 @@
         </div>
     </header>
 
-
-<!-- VIEW 0: AUTHENTICATION GATE -->
     <!-- VIEW 0: AUTHENTICATION GATE -->
     <div id="authView" class="auth-wrapper hidden">
         <section class="panel">
@@ -99,7 +97,7 @@
             </div>
         </section>
     </div>
-    
+
     <!-- VIEW 1: WORKSPACE & DEPLOYMENT FORM -->
     <div id="workspaceView" class="page-wrapper hidden">
         <main class="settings-content">
@@ -276,8 +274,43 @@
                 <section id="environment" class="panel">
                     <div class="panel-header">
                         <h2>Environment & Secrets</h2>
-                        <p class="panel-subtitle">Runtime variables injected securely into the workload</p>
+                        <p class="panel-subtitle">Provision a database and inject runtime variables securely into the workload</p>
                     </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="dbEngineSelect">Provision Database <span class="tag-optional">Optional</span></label>
+                            <p>Select PostgreSQL, MySQL, or embedded SQLite to generate an isolated connection string/path, and optionally attach an existing database or SQL dump file.</p>
+                        </div>
+                        <div class="setting-control">
+                            <select id="dbEngineSelect" name="dbEngineSelect">
+                                <option value="" selected>None</option>
+                                <option value="postgres">PostgreSQL (Managed on paas-net)</option>
+                                <option value="mysql">MySQL (Managed on paas-net)</option>
+                                <option value="sqlite">SQLite (Mounted inside Container)</option>
+                            </select>
+
+                            <div id="dbPreviewBox" class="hidden" style="margin-top:0.6rem;display:none;flex-direction:column;gap:0.55rem;">
+                                <div style="display:flex;gap:0.45rem;align-items:center;">
+                                    <input type="text" id="dbConnectionUrlPreview" readonly placeholder="Generating connection string...">
+                                    <button type="button" id="copyDbUrlBtn" class="btn-secondary">Copy</button>
+                                </div>
+
+                                <div id="dbSeedUploadRow" style="display:flex;flex-wrap:wrap;gap:0.45rem;align-items:center;">
+                                    <label for="dbSeedFileInput" class="btn-secondary" style="cursor:pointer;margin:0;">
+                                        Import Existing DB File (Optional)
+                                    </label>
+                                    <input type="file" id="dbSeedFileInput" class="hidden" accept=".db,.sqlite,.sqlite3,.sql,.dump,.backup">
+                                    <span id="dbSeedStatusText" class="hint">No file attached (creates fresh database)</span>
+                                    <button type="button" id="clearDbSeedBtn" class="btn-icon-remove hidden" title="Remove attached file">✕</button>
+                                </div>
+                            </div>
+
+                            <small class="hint" id="dbPreviewHint"></small>
+                            <span class="field-error" id="err-dbDraft"></span>
+                        </div>
+                    </div>
+
                     <div class="setting-row single-col">
                         <div id="env-list" class="env-list">
                             <div class="env-row">
@@ -405,7 +438,7 @@
             <div class="logs-section">
                 <pre id="detailLogsTerminal" class="terminal-box">Click "Load Container Logs" to fetch stdout/stderr from inside the container.</pre>
             </div>
-        </section>   
+        </section>
 
         <!-- Lifecycle & Data Export -->
         <section class="panel">

@@ -1,4 +1,6 @@
+const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 const { resolveSafeBuildDir } = require('../services/gitService');
 const {
     checkDockerHealth,
@@ -13,13 +15,26 @@ const {
     resolveSafeStaticDir
 } = require('../services/caddyService');
 const {
+    createDbDraft,
+    getValidDbDraftForUser,
+    attachSeedToDbDraft,
+    consumeDbDraft,
     prepareDeploymentAtomic,
+    updateProjectDatabaseInfo,
     getProjectsByUser,
     getProjectByNameForUser,
     updateProjectStatus,
     updateProjectMaintenance,
     deleteProjectByNameForUser
 } = require('../services/dbService');
+const {
+    SQLITE_CONTAINER_DIR,
+    DRAFT_ID_REGEX,
+    generateDraftCredentials,
+    stageDatabaseSeedFile,
+    provisionDatabaseFromDraft,
+    removeSqliteServiceDir
+} = require('../services/dbProvisionService');
 const { verifyAllContainers } = require('../services/healthService');
 const { clearStaticPreviewCache } = require('../services/staticService');
 const {
@@ -45,11 +60,101 @@ async function listServices(req, res, next) {
     }
 }
 
+async function previewDatabaseUrl(req, res, next) {
+    try {
+        const engine = String(req.body?.engine || '').trim().toLowerCase();
+        const creds = generateDraftCredentials(engine);
+        const draftId = `dbd_${crypto.randomBytes(12).toString('hex')}`;
+        const ttlMs = Number(process.env.DB_DRAFT_TTL_MS || 60 * 60 * 1000);
+        const expiresAtIso = new Date(Date.now() + ttlMs).toISOString();
+
+        const draft = createDbDraft({
+            id: draftId,
+            userId: req.user.id,
+            engine,
+            dbName: creds.dbName,
+            dbUser: creds.dbUser,
+            dbPass: creds.dbPass,
+            connectionUrl: creds.connectionUrl,
+            expiresAtIso
+        });
+
+        res.status(201).json({
+            success: true,
+            draftId: draft.id,
+            engine: draft.engine,
+            connectionUrl: draft.connectionUrl,
+            expiresAt: draft.expiresAt
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
+async function uploadDatabaseSeed(req, res, next) {
+    try {
+        const draftId = String(req.params?.draftId || '').trim();
+        if (!DRAFT_ID_REGEX.test(draftId)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Invalid database draft identifier.'
+            });
+        }
+
+        const draft = getValidDbDraftForUser(draftId, req.user.id);
+        if (!draft) {
+            return res.status(404).json({
+                success: false,
+                error: 'Database draft not found, expired, or already used.'
+            });
+        }
+
+        const rawHeaderName = req.get('X-File-Name') || '';
+        let decodedName = rawHeaderName;
+        try {
+            decodedName = decodeURIComponent(rawHeaderName);
+        } catch (_) {}
+
+        const staged = await stageDatabaseSeedFile({
+            draftId: draft.id,
+            engine: draft.engine,
+            originalName: decodedName,
+            buffer: req.body
+        });
+
+        const attached = attachSeedToDbDraft(
+            draft.id,
+            req.user.id,
+            staged.stagingPath,
+            staged.originalName
+        );
+
+        if (!attached) {
+            await fs.promises.rm(staged.stagingPath, { force: true }).catch(() => {});
+            return res.status(409).json({
+                success: false,
+                error: 'Database draft expired or was consumed during upload.'
+            });
+        }
+
+        res.status(200).json({
+            success: true,
+            draftId: draft.id,
+            engine: draft.engine,
+            fileName: staged.originalName,
+            sizeBytes: staged.sizeBytes
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
 async function createOrDeployService(req, res, next) {
     const config = req.body;
     const serviceName = config.general.name;
     const userId = req.user.id;
     const computePlan = config.general.computePlan || 'standard';
+    const draftId = config.databaseDraftId || config.database?.draftId || null;
 
     if (activeDeploys.has(serviceName)) {
         return res.status(409).json({
@@ -58,9 +163,51 @@ async function createOrDeployService(req, res, next) {
         });
     }
 
+    if (draftId && computePlan === 'static') {
+        return res.status(400).json({
+            success: false,
+            error: 'Static websites cannot provision a backend database.'
+        });
+    }
+
+    let validDraft = null;
+    if (draftId) {
+        validDraft = getValidDbDraftForUser(String(draftId).trim(), userId);
+        if (!validDraft) {
+            return res.status(400).json({
+                success: false,
+                error: 'Invalid, expired, or already used database draft. Please generate a new database URL.'
+            });
+        }
+    }
+
     activeDeploys.add(serviceName);
 
     try {
+        const existingOwned = getProjectByNameForUser(serviceName, userId);
+
+        if (validDraft) {
+            const provisioned = await provisionDatabaseFromDraft(validDraft, serviceName);
+            consumeDbDraft(validDraft.id, userId, serviceName);
+
+            config.database = {
+                engine: provisioned.engine,
+                mountHostDir: provisioned.hostDir,
+                mountContainerDir: provisioned.containerDir,
+                containerFilePath: provisioned.containerFilePath,
+                importedSeedName: provisioned.importedSeedName || null
+            };
+        } else if (existingOwned?.db_engine === 'sqlite' && existingOwned?.db_storage_path) {
+            // Preserve existing SQLite volume mount across redeploys
+            config.database = {
+                engine: 'sqlite',
+                mountHostDir: path.dirname(existingOwned.db_storage_path),
+                mountContainerDir: SQLITE_CONTAINER_DIR,
+                containerFilePath: `${SQLITE_CONTAINER_DIR}/${path.basename(existingOwned.db_storage_path)}`,
+                importedSeedName: null
+            };
+        }
+
         const url = buildPrimaryServiceUrl(serviceName, config.networking, computePlan);
         const now = new Date().toISOString();
 
@@ -89,6 +236,13 @@ async function createOrDeployService(req, res, next) {
             }),
             { isStatic: computePlan === 'static' }
         );
+
+        if (validDraft) {
+            const storagePath = config.database?.mountHostDir && config.database?.containerFilePath
+                ? path.join(config.database.mountHostDir, path.basename(config.database.containerFilePath))
+                : null;
+            updateProjectDatabaseInfo(serviceName, validDraft.engine, storagePath);
+        }
 
         setImmediate(() => runDeployPipeline(serviceName, config, hostPort, existed));
 
@@ -215,6 +369,8 @@ async function deleteService(req, res, next) {
         const staticDir = resolveSafeStaticDir(name);
         await fs.promises.rm(staticDir, { recursive: true, force: true });
 
+        await removeSqliteServiceDir(name);
+
         res.json({ success: true, message: `Service "${name}" deleted successfully.` });
     } catch (err) {
         next(err);
@@ -300,6 +456,8 @@ async function checkContainersEndpoint(req, res, next) {
 module.exports = {
     systemStatus,
     listServices,
+    previewDatabaseUrl,
+    uploadDatabaseSeed,
     createOrDeployService,
     restartService,
     setMaintenanceMode,

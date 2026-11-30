@@ -1,0 +1,440 @@
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { execFile, spawn } = require('child_process');
+const { promisify } = require('util');
+const Database = require('better-sqlite3');
+
+const execFileAsync = promisify(execFile);
+
+const IDENTIFIER_REGEX = /^[a-z][a-z0-9_]{1,62}$/;
+const SERVICE_SLUG_REGEX = /^[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?$/;
+const DRAFT_ID_REGEX = /^dbd_[a-f0-9]{24}$/;
+
+const SQLITE_DATA_DIR = path.resolve(
+    process.env.SQLITE_DATA_DIR || path.resolve(__dirname, '../../data/service-dbs')
+);
+const SQLITE_CONTAINER_DIR = (process.env.SQLITE_CONTAINER_DIR || '/data').replace(/\/+$/, '') || '/data';
+const DB_SEED_STAGING_DIR = path.join(SQLITE_DATA_DIR, '_staging');
+const MAX_DB_SEED_BYTES = Number(process.env.MAX_DB_SEED_BYTES || 50 * 1024 * 1024); // 50 MB
+
+const ALLOWED_SEED_EXTS = {
+    sqlite: new Set(['.db', '.sqlite', '.sqlite3', '.sql']),
+    postgres: new Set(['.sql', '.dump', '.backup']),
+    mysql: new Set(['.sql'])
+};
+
+function createHttpError(message, statusCode = 400) {
+    const err = new Error(message);
+    err.statusCode = statusCode;
+    return err;
+}
+
+function assertSafeIdentifier(val, label) {
+    if (!IDENTIFIER_REGEX.test(val)) {
+        throw new Error(`Unsafe ${label} identifier generated: "${val}".`);
+    }
+}
+
+function escapeSqlLiteral(val) {
+    return String(val).replace(/'/g, "''");
+}
+
+function ensureStorageDirs() {
+    if (!fs.existsSync(SQLITE_DATA_DIR)) {
+        fs.mkdirSync(SQLITE_DATA_DIR, { recursive: true, mode: 0o700 });
+        fs.chmodSync(SQLITE_DATA_DIR, 0o700);
+    }
+    if (!fs.existsSync(DB_SEED_STAGING_DIR)) {
+        fs.mkdirSync(DB_SEED_STAGING_DIR, { recursive: true, mode: 0o700 });
+        fs.chmodSync(DB_SEED_STAGING_DIR, 0o700);
+    }
+}
+
+function resolveSafeSqliteServiceDir(serviceName) {
+    if (!SERVICE_SLUG_REGEX.test(String(serviceName || ''))) {
+        throw new Error(`Invalid service name for SQLite storage: "${serviceName}".`);
+    }
+
+    const targetDir = path.resolve(SQLITE_DATA_DIR, serviceName);
+    const relative = path.relative(SQLITE_DATA_DIR, targetDir);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+        throw new Error('Unsafe SQLite directory path detected.');
+    }
+
+    return targetDir;
+}
+
+function sanitizeOriginalSeedFilename(rawName) {
+    const base = path.basename(String(rawName || 'database-seed')).replace(/[\r\n\0]/g, '');
+    const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+    return cleaned || 'database-seed';
+}
+
+function generateDraftCredentials(engine) {
+    if (engine !== 'postgres' && engine !== 'mysql' && engine !== 'sqlite') {
+        throw createHttpError('Unsupported database engine. Choose "postgres", "mysql", or "sqlite".', 400);
+    }
+
+    const suffix = crypto.randomBytes(6).toString('hex');
+
+    if (engine === 'sqlite') {
+        const dbName = `hs_sq_${suffix}`;
+        const connectionUrl = `${SQLITE_CONTAINER_DIR}/${dbName}.sqlite`;
+        return {
+            dbName,
+            dbUser: '',
+            dbPass: '',
+            connectionUrl
+        };
+    }
+
+    const dbName = `hs_${engine === 'postgres' ? 'pg' : 'my'}_${suffix}`;
+    const dbUser = `u_${suffix}`;
+    const dbPass = crypto.randomBytes(18).toString('hex');
+
+    if (engine === 'postgres') {
+        const host = process.env.PG_HOST || 'hostshell-postgres';
+        const port = Number(process.env.PG_PORT || 5432);
+        const connectionUrl = `postgresql://${encodeURIComponent(dbUser)}:${encodeURIComponent(dbPass)}@${host}:${port}/${dbName}`;
+        return { dbName, dbUser, dbPass, connectionUrl };
+    }
+
+    const host = process.env.MYSQL_HOST || 'hostshell-mysql';
+    const port = Number(process.env.MYSQL_PORT || 3306);
+    const connectionUrl = `mysql://${encodeURIComponent(dbUser)}:${encodeURIComponent(dbPass)}@${host}:${port}/${dbName}`;
+    return { dbName, dbUser, dbPass, connectionUrl };
+}
+
+async function stageDatabaseSeedFile({ draftId, engine, originalName, buffer }) {
+    if (!DRAFT_ID_REGEX.test(String(draftId || ''))) {
+        throw createHttpError('Invalid database draft identifier.', 400);
+    }
+
+    const allowedExts = ALLOWED_SEED_EXTS[engine];
+    if (!allowedExts) {
+        throw createHttpError('Unsupported database engine for file import.', 400);
+    }
+
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+        throw createHttpError('Uploaded database file is empty.', 400);
+    }
+
+    if (buffer.length > MAX_DB_SEED_BYTES) {
+        const maxMb = Math.round(MAX_DB_SEED_BYTES / (1024 * 1024));
+        throw createHttpError(`Database file exceeds the ${maxMb} MB maximum limit.`, 413);
+    }
+
+    const safeOriginalName = sanitizeOriginalSeedFilename(originalName);
+    const ext = path.extname(safeOriginalName).toLowerCase();
+
+    if (!ext || !allowedExts.has(ext)) {
+        const list = Array.from(allowedExts).join(', ');
+        throw createHttpError(`Invalid file type for ${engine.toUpperCase()}. Allowed extensions: ${list}.`, 400);
+    }
+
+    ensureStorageDirs();
+    const token = crypto.randomBytes(8).toString('hex');
+    const stagingPath = path.join(DB_SEED_STAGING_DIR, `${draftId}_${token}${ext}`);
+
+    await fs.promises.writeFile(stagingPath, buffer, { mode: 0o600 });
+
+    try {
+        if (engine === 'sqlite' && ext !== '.sql') {
+            const header = buffer.subarray(0, 16).toString('ascii');
+            if (buffer.length < 100 || header !== 'SQLite format 3\0') {
+                throw createHttpError('Invalid SQLite file: missing "SQLite format 3" header.', 400);
+            }
+
+            let checkDb;
+            try {
+                checkDb = new Database(stagingPath, { readonly: true });
+                const rows = checkDb.pragma('integrity_check');
+                const isOk = Array.isArray(rows) && rows.length === 1 && rows[0]?.integrity_check === 'ok';
+                if (!isOk) {
+                    throw createHttpError('Uploaded SQLite database failed integrity check.', 400);
+                }
+            } catch (err) {
+                if (err.statusCode) throw err;
+                throw createHttpError(`Corrupt or unreadable SQLite file: ${err.message}`, 400);
+            } finally {
+                if (checkDb) checkDb.close();
+            }
+        } else if (engine === 'postgres' && (ext === '.dump' || ext === '.backup')) {
+            const magic = buffer.subarray(0, 5).toString('ascii');
+            if (magic !== 'PGDMP') {
+                throw createHttpError('Invalid PostgreSQL custom dump file (expected PGDMP format or .sql).', 400);
+            }
+        } else if (ext === '.sql') {
+            if (buffer.includes(0x00)) {
+                throw createHttpError('Invalid .sql file: binary null bytes detected.', 400);
+            }
+        }
+    } catch (err) {
+        await fs.promises.rm(stagingPath, { force: true }).catch(() => {});
+        throw err;
+    }
+
+    return {
+        stagingPath,
+        originalName: safeOriginalName,
+        sizeBytes: buffer.length
+    };
+}
+
+function runDockerImportStream(dockerArgs, seedFilePath, label) {
+    return new Promise((resolve, reject) => {
+        const child = spawn('docker', dockerArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+        const stream = fs.createReadStream(seedFilePath);
+
+        let stderr = '';
+        child.stderr.on('data', (chunk) => {
+            if (stderr.length < 4096) {
+                stderr += chunk.toString('utf8');
+            }
+        });
+
+        child.on('error', (err) => {
+            stream.destroy();
+            reject(new Error(`Failed to start ${label} import: ${err.message}`));
+        });
+
+        stream.on('error', (err) => {
+            child.kill('SIGKILL');
+            reject(new Error(`Failed to read staged seed file: ${err.message}`));
+        });
+
+        child.stdin.on('error', () => {
+            // Process may exit early on SQL syntax error; handled on close
+        });
+
+        child.on('close', (code) => {
+            if (code !== 0) {
+                const detail = stderr.trim() || `exit code ${code}`;
+                return reject(new Error(`${label} seed import failed: ${detail}`));
+            }
+            resolve();
+        });
+
+        stream.pipe(child.stdin);
+    });
+}
+
+async function provisionDatabaseFromDraft(draft, serviceName) {
+    assertSafeIdentifier(draft.db_name, 'database name');
+
+    const seedPath = draft.seed_file_path && fs.existsSync(draft.seed_file_path)
+        ? draft.seed_file_path
+        : null;
+    const seedOriginalName = seedPath ? (draft.seed_original_name || path.basename(seedPath)) : null;
+
+    if (draft.engine === 'sqlite') {
+        ensureStorageDirs();
+
+        const hostDir = resolveSafeSqliteServiceDir(serviceName);
+        fs.mkdirSync(hostDir, { recursive: true });
+        fs.chmodSync(hostDir, 0o777);
+
+        const hostFilePath = path.join(hostDir, `${draft.db_name}.sqlite`);
+        const containerFilePath = `${SQLITE_CONTAINER_DIR}/${draft.db_name}.sqlite`;
+
+        if (seedPath) {
+            const seedExt = path.extname(seedPath).toLowerCase();
+            if (seedExt === '.sql') {
+                const sqlScript = await fs.promises.readFile(seedPath, 'utf8');
+                const tmpDb = new Database(hostFilePath);
+                try {
+                    tmpDb.exec(sqlScript);
+                } finally {
+                    tmpDb.close();
+                }
+            } else {
+                await fs.promises.copyFile(seedPath, hostFilePath);
+            }
+            await fs.promises.rm(seedPath, { force: true }).catch(() => {});
+        } else {
+            const tmpDb = new Database(hostFilePath);
+            try {
+                tmpDb.exec('CREATE TABLE IF NOT EXISTS _hostshell_meta (initialized_at TEXT NOT NULL);');
+                tmpDb.prepare('INSERT INTO _hostshell_meta (initialized_at) VALUES (?)').run(new Date().toISOString());
+            } finally {
+                tmpDb.close();
+            }
+        }
+
+        fs.chmodSync(hostFilePath, 0o666);
+
+        return {
+            engine: 'sqlite',
+            hostDir,
+            hostFilePath,
+            containerDir: SQLITE_CONTAINER_DIR,
+            containerFilePath,
+            importedSeedName: seedOriginalName
+        };
+    }
+
+    assertSafeIdentifier(draft.db_user, 'database user');
+    const safePass = escapeSqlLiteral(draft.db_pass);
+
+    if (draft.engine === 'postgres') {
+        const container = process.env.PG_CONTAINER || 'hostshell-postgres';
+        const adminUser = process.env.PG_SUPERUSER || 'postgres';
+        const pgPassword = process.env.PG_SUPERUSER_PASSWORD || '';
+
+        const createRoleSql = `DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${draft.db_user}') THEN CREATE USER "${draft.db_user}" WITH PASSWORD '${safePass}'; END IF; END $$;`;
+        const createDbSql = `CREATE DATABASE "${draft.db_name}" OWNER "${draft.db_user}";`;
+
+        await execFileAsync('docker', [
+            'exec',
+            '-e',
+            `PGPASSWORD=${pgPassword}`,
+            container,
+            'psql',
+            '-U',
+            adminUser,
+            '-v',
+            'ON_ERROR_STOP=1',
+            '-c',
+            createRoleSql
+        ]);
+
+        await execFileAsync('docker', [
+            'exec',
+            '-e',
+            `PGPASSWORD=${pgPassword}`,
+            container,
+            'psql',
+            '-U',
+            adminUser,
+            '-v',
+            'ON_ERROR_STOP=1',
+            '-c',
+            createDbSql
+        ]);
+
+        if (seedPath) {
+            const seedExt = path.extname(seedPath).toLowerCase();
+            if (seedExt === '.dump' || seedExt === '.backup') {
+                await runDockerImportStream(
+                    [
+                        'exec',
+                        '-i',
+                        '-e',
+                        `PGPASSWORD=${draft.db_pass}`,
+                        container,
+                        'pg_restore',
+                        '-U',
+                        draft.db_user,
+                        '-d',
+                        draft.db_name,
+                        '--no-owner',
+                        '--no-privileges'
+                    ],
+                    seedPath,
+                    'PostgreSQL'
+                );
+            } else {
+                await runDockerImportStream(
+                    [
+                        'exec',
+                        '-i',
+                        '-e',
+                        `PGPASSWORD=${draft.db_pass}`,
+                        container,
+                        'psql',
+                        '-U',
+                        draft.db_user,
+                        '-d',
+                        draft.db_name,
+                        '-v',
+                        'ON_ERROR_STOP=1'
+                    ],
+                    seedPath,
+                    'PostgreSQL'
+                );
+            }
+            await fs.promises.rm(seedPath, { force: true }).catch(() => {});
+        }
+
+        return {
+            engine: 'postgres',
+            hostDir: null,
+            hostFilePath: null,
+            containerDir: null,
+            containerFilePath: null,
+            importedSeedName: seedOriginalName
+        };
+    }
+
+    if (draft.engine === 'mysql') {
+        const container = process.env.MYSQL_CONTAINER || 'hostshell-mysql';
+        const rootPass = process.env.MYSQL_ROOT_PASSWORD || '';
+        const sql = [
+            `CREATE USER IF NOT EXISTS '${draft.db_user}'@'%' IDENTIFIED BY '${safePass}';`,
+            `CREATE DATABASE IF NOT EXISTS \`${draft.db_name}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
+            `GRANT ALL PRIVILEGES ON \`${draft.db_name}\`.* TO '${draft.db_user}'@'%';`,
+            'FLUSH PRIVILEGES;'
+        ].join(' ');
+
+        const args = ['exec'];
+        if (rootPass) {
+            args.push('-e', `MYSQL_PWD=${rootPass}`);
+        }
+        args.push(container, 'mysql', '-u', 'root', '-e', sql);
+
+        await execFileAsync('docker', args);
+
+        if (seedPath) {
+            await runDockerImportStream(
+                [
+                    'exec',
+                    '-i',
+                    '-e',
+                    `MYSQL_PWD=${draft.db_pass}`,
+                    container,
+                    'mysql',
+                    '-u',
+                    draft.db_user,
+                    draft.db_name
+                ],
+                seedPath,
+                'MySQL'
+            );
+            await fs.promises.rm(seedPath, { force: true }).catch(() => {});
+        }
+
+        return {
+            engine: 'mysql',
+            hostDir: null,
+            hostFilePath: null,
+            containerDir: null,
+            containerFilePath: null,
+            importedSeedName: seedOriginalName
+        };
+    }
+
+    throw new Error(`Unsupported database engine: "${draft.engine}".`);
+}
+
+async function removeSqliteServiceDir(serviceName) {
+    try {
+        const hostDir = resolveSafeSqliteServiceDir(serviceName);
+        await fs.promises.rm(hostDir, { recursive: true, force: true });
+    } catch (_) {
+        // Ignore if service had no valid SQLite directory
+    }
+}
+
+module.exports = {
+    SQLITE_DATA_DIR,
+    SQLITE_CONTAINER_DIR,
+    DB_SEED_STAGING_DIR,
+    MAX_DB_SEED_BYTES,
+    DRAFT_ID_REGEX,
+    resolveSafeSqliteServiceDir,
+    generateDraftCredentials,
+    stageDatabaseSeedFile,
+    provisionDatabaseFromDraft,
+    removeSqliteServiceDir
+};

@@ -3,6 +3,7 @@ const BRANCH_REGEX = /^[a-zA-Z0-9._/-]{1,100}$/;
 const RELATIVE_DIR_REGEX = /^[a-zA-Z0-9._/-]{1,200}$/;
 const CUSTOM_DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const ENV_KEY_REGEX = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const DB_DRAFT_ID_REGEX = /^dbd_[a-f0-9]{24}$/;
 const ALLOWED_PLANS = new Set(['micro', 'standard', 'pro', 'static']);
 const CONTROL_CHARS_REGEX = /[\r\n\0]/;
 
@@ -99,7 +100,7 @@ function validateServicePayload(req, res, next) {
         return res.status(400).json({ success: false, error: 'Request payload must be a JSON object.' });
     }
 
-    const { general, build, deploy, networking, environment, operations } = req.body;
+    const { general, build, deploy, networking, environment, operations, databaseDraftId } = req.body;
 
     if (!general || !build || !deploy || !networking) {
         return res.status(400).json({ success: false, error: 'Incomplete service configuration payload.' });
@@ -121,6 +122,25 @@ function validateServicePayload(req, res, next) {
     }
     general.computePlan = computePlan;
     const isStatic = computePlan === 'static';
+
+    if (databaseDraftId !== undefined && databaseDraftId !== null && String(databaseDraftId).trim() !== '') {
+        if (isStatic) {
+            return res.status(400).json({
+                success: false,
+                error: 'Static websites cannot provision a backend database.'
+            });
+        }
+        const trimmedDraftId = String(databaseDraftId).trim();
+        if (!DB_DRAFT_ID_REGEX.test(trimmedDraftId)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Invalid database draft identifier.'
+            });
+        }
+        req.body.databaseDraftId = trimmedDraftId;
+    } else {
+        req.body.databaseDraftId = null;
+    }
 
     const repoError = validateRepoUrl(build.repoUrl);
     if (repoError) {
