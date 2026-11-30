@@ -50,7 +50,26 @@ db.exec(`
         config_json TEXT NOT NULL,
         build_logs TEXT DEFAULT '',
         last_error TEXT,
+        db_engine TEXT,
+        db_storage_path TEXT,
         updated_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS db_drafts (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        engine TEXT NOT NULL CHECK(engine IN ('postgres', 'mysql', 'sqlite')),
+        db_name TEXT NOT NULL,
+        db_user TEXT NOT NULL DEFAULT '',
+        db_pass TEXT NOT NULL DEFAULT '',
+        connection_url TEXT NOT NULL,
+        seed_file_path TEXT,
+        seed_original_name TEXT,
+        service_name TEXT,
+        consumed INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT NOT NULL,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
@@ -59,6 +78,8 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_projects_host_port ON projects(host_port);
     CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_db_drafts_user_id ON db_drafts(user_id);
+    CREATE INDEX IF NOT EXISTS idx_db_drafts_expires_at ON db_drafts(expires_at);
 `);
 
 // Safe migration to allow host_port (and container_port) to be NULL for static sites
@@ -73,7 +94,7 @@ if (hostPortCol && hostPortCol.notnull === 1) {
             user_id INTEGER NOT NULL DEFAULT 1,
             name TEXT UNIQUE NOT NULL,
             repo_url TEXT NOT NULL,
-            branch TEXT DEFAULT 'main',
+            branch DEFAULT 'main',
             dockerfile_path TEXT NOT NULL DEFAULT '',
             env_json TEXT DEFAULT '{}',
             container_port INTEGER,
@@ -121,6 +142,20 @@ if (!projectCols.includes('build_logs')) {
 }
 if (!projectCols.includes('last_error')) {
     db.exec('ALTER TABLE projects ADD COLUMN last_error TEXT');
+}
+if (!projectCols.includes('db_engine')) {
+    db.exec('ALTER TABLE projects ADD COLUMN db_engine TEXT');
+}
+if (!projectCols.includes('db_storage_path')) {
+    db.exec('ALTER TABLE projects ADD COLUMN db_storage_path TEXT');
+}
+
+const draftCols = db.prepare('PRAGMA table_info(db_drafts)').all().map((c) => c.name);
+if (!draftCols.includes('seed_file_path')) {
+    db.exec('ALTER TABLE db_drafts ADD COLUMN seed_file_path TEXT');
+}
+if (!draftCols.includes('seed_original_name')) {
+    db.exec('ALTER TABLE db_drafts ADD COLUMN seed_original_name TEXT');
 }
 
 // Safe migration for existing users table
@@ -230,6 +265,92 @@ function purgeExpiredSessions() {
     db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
 }
 
+// --- Database Drafts ---
+function purgeExpiredDbDrafts() {
+    const nowIso = new Date().toISOString();
+    const staleRows = db.prepare(`
+        SELECT seed_file_path
+        FROM db_drafts
+        WHERE (consumed = 0 AND expires_at <= ?)
+           OR (consumed = 1 AND created_at <= datetime('now', '-24 hours'))
+    `).all(nowIso);
+
+    for (const row of staleRows) {
+        if (row.seed_file_path) {
+            try {
+                fs.rmSync(row.seed_file_path, { force: true });
+            } catch (_) {}
+        }
+    }
+
+    db.prepare(`
+        DELETE FROM db_drafts
+        WHERE (consumed = 0 AND expires_at <= ?)
+           OR (consumed = 1 AND created_at <= datetime('now', '-24 hours'))
+    `).run(nowIso);
+}
+
+function createDbDraft({ id, userId, engine, dbName, dbUser, dbPass, connectionUrl, expiresAtIso }) {
+    purgeExpiredDbDrafts();
+    db.prepare(`
+        INSERT INTO db_drafts (
+            id, user_id, engine, db_name, db_user, db_pass, connection_url, consumed, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+    `).run(id, userId, engine, dbName, dbUser || '', dbPass || '', connectionUrl, expiresAtIso);
+
+    return {
+        id,
+        engine,
+        connectionUrl,
+        expiresAt: expiresAtIso
+    };
+}
+
+function getValidDbDraftForUser(draftId, userId) {
+    purgeExpiredDbDrafts();
+    const nowIso = new Date().toISOString();
+    return db.prepare(`
+        SELECT *
+        FROM db_drafts
+        WHERE id = ? AND user_id = ? AND consumed = 0 AND expires_at > ?
+    `).get(draftId, userId, nowIso);
+}
+
+function attachSeedToDbDraft(draftId, userId, seedFilePath, seedOriginalName) {
+    const existing = getValidDbDraftForUser(draftId, userId);
+    if (!existing) {
+        return false;
+    }
+
+    if (existing.seed_file_path && existing.seed_file_path !== seedFilePath) {
+        try {
+            fs.rmSync(existing.seed_file_path, { force: true });
+        } catch (_) {}
+    }
+
+    const nowIso = new Date().toISOString();
+    const info = db.prepare(`
+        UPDATE db_drafts
+        SET seed_file_path = ?,
+            seed_original_name = ?
+        WHERE id = ? AND user_id = ? AND consumed = 0 AND expires_at > ?
+    `).run(seedFilePath, seedOriginalName, draftId, userId, nowIso);
+
+    return info.changes > 0;
+}
+
+function consumeDbDraft(draftId, userId, serviceName = null) {
+    const nowIso = new Date().toISOString();
+    const info = db.prepare(`
+        UPDATE db_drafts
+        SET consumed = 1,
+            seed_file_path = NULL,
+            service_name = COALESCE(?, service_name)
+        WHERE id = ? AND user_id = ? AND consumed = 0 AND expires_at > ?
+    `).run(serviceName, draftId, userId, nowIso);
+    return info.changes > 0;
+}
+
 // --- Projects ---
 const upsertStmt = db.prepare(`
     INSERT INTO projects (
@@ -311,6 +432,16 @@ function updateProjectDeployResult(name, { status, containerId = null, dockerfil
     `).run(status, containerId, dockerfilePath, lastError, new Date().toISOString(), name);
 }
 
+function updateProjectDatabaseInfo(name, dbEngine, dbStoragePath = null) {
+    db.prepare(`
+        UPDATE projects
+        SET db_engine = ?,
+            db_storage_path = COALESCE(?, db_storage_path),
+            updated_at = ?
+        WHERE name = ?
+    `).run(dbEngine, dbStoragePath, new Date().toISOString(), name);
+}
+
 function maskConfigSecrets(config) {
     if (!config || typeof config !== 'object') return {};
     const cloned = { ...config };
@@ -343,6 +474,7 @@ function mapProjectRow(row) {
         hostPort: row.host_port,
         dockerfilePath: row.dockerfile_path,
         lastError: row.last_error,
+        dbEngine: row.db_engine || null,
         maintenanceMode,
         ...parsedConfig,
         operations: {
@@ -411,9 +543,15 @@ module.exports = {
     findActiveSession,
     deleteSessionByHash,
     purgeExpiredSessions,
+    purgeExpiredDbDrafts,
+    createDbDraft,
+    getValidDbDraftForUser,
+    attachSeedToDbDraft,
+    consumeDbDraft,
     prepareDeploymentAtomic,
     appendBuildLog,
     updateProjectDeployResult,
+    updateProjectDatabaseInfo,
     getAllProjects,
     getProjectsByUser,
     getProjectByName,

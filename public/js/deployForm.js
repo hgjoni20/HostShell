@@ -29,6 +29,14 @@ let navEnvironmentLink;
 let preDeployCommandInput;
 let startCommandInput;
 let internalPortInput;
+let dbEngineSelect;
+let dbPreviewBox;
+let dbConnectionUrlPreview;
+let copyDbUrlBtn;
+let dbSeedFileInput;
+let dbSeedStatusText;
+let clearDbSeedBtn;
+let dbPreviewHint;
 let envListEl;
 let addEnvBtn;
 let customDomainInput;
@@ -47,6 +55,29 @@ let closeBottomConsoleBtn;
 
 let refreshProjectsList = async () => {};
 let openProjectView = () => {};
+
+let activeDbDraft = {
+    id: null,
+    engine: '',
+    connectionUrl: '',
+    expiresAt: null,
+    seedFileName: null
+};
+let dbPreviewRequestSeq = 0;
+let isFetchingDbPreview = false;
+let isUploadingDbSeed = false;
+
+const ENGINE_FILE_ACCEPT = {
+    sqlite: '.db,.sqlite,.sqlite3,.sql',
+    postgres: '.sql,.dump,.backup',
+    mysql: '.sql'
+};
+
+const ENGINE_FILE_LABEL = {
+    sqlite: 'No file attached (.db, .sqlite, .sqlite3, or .sql)',
+    postgres: 'No file attached (.sql or .dump)',
+    mysql: 'No file attached (.sql)'
+};
 
 function setFieldError(fieldId, message) {
     const wrapEl = document.getElementById(`wrap-${fieldId}`);
@@ -69,8 +100,166 @@ function clearAllFieldErrors() {
     [
         'serviceName', 'computePlan', 'repoUrl', 'branch', 'rootDir',
         'buildCommand', 'publishDir', 'preDeployCommand', 'startCommand',
-        'internalPort', 'environment', 'customDomain'
+        'internalPort', 'dbDraft', 'environment', 'customDomain'
     ].forEach((id) => setFieldError(id, ''));
+}
+
+function setDbPreviewVisible(visible) {
+    if (!dbPreviewBox) return;
+    dbPreviewBox.classList.toggle('hidden', !visible);
+    dbPreviewBox.style.display = visible ? 'flex' : 'none';
+}
+
+function resetSeedFileUI(engine = '') {
+    isUploadingDbSeed = false;
+    activeDbDraft.seedFileName = null;
+    if (dbSeedFileInput) {
+        dbSeedFileInput.value = '';
+        dbSeedFileInput.accept = ENGINE_FILE_ACCEPT[engine] || '.db,.sqlite,.sqlite3,.sql,.dump,.backup';
+    }
+    if (dbSeedStatusText) {
+        dbSeedStatusText.textContent = ENGINE_FILE_LABEL[engine] || 'No file attached (creates fresh database)';
+    }
+    if (clearDbSeedBtn) {
+        clearDbSeedBtn.classList.add('hidden');
+    }
+}
+
+function resetDbDraftUI() {
+    dbPreviewRequestSeq++;
+    isFetchingDbPreview = false;
+    activeDbDraft = { id: null, engine: '', connectionUrl: '', expiresAt: null, seedFileName: null };
+    if (dbEngineSelect) dbEngineSelect.value = '';
+    if (dbConnectionUrlPreview) dbConnectionUrlPreview.value = '';
+    if (dbPreviewHint) dbPreviewHint.textContent = '';
+    if (copyDbUrlBtn) {
+        copyDbUrlBtn.disabled = true;
+        copyDbUrlBtn.textContent = 'Copy';
+    }
+    resetSeedFileUI('');
+    setDbPreviewVisible(false);
+    setFieldError('dbDraft', '');
+}
+
+async function handleDbEngineSelection(engine) {
+    const seq = ++dbPreviewRequestSeq;
+    setFieldError('dbDraft', '');
+    activeDbDraft = { id: null, engine: '', connectionUrl: '', expiresAt: null, seedFileName: null };
+    resetSeedFileUI(engine);
+
+    if (!engine) {
+        isFetchingDbPreview = false;
+        if (dbConnectionUrlPreview) dbConnectionUrlPreview.value = '';
+        if (dbPreviewHint) dbPreviewHint.textContent = '';
+        if (copyDbUrlBtn) copyDbUrlBtn.disabled = true;
+        setDbPreviewVisible(false);
+        return;
+    }
+
+    isFetchingDbPreview = true;
+    setDbPreviewVisible(true);
+    dbConnectionUrlPreview.value = 'Generating connection string...';
+    copyDbUrlBtn.disabled = true;
+    if (dbSeedFileInput) dbSeedFileInput.disabled = true;
+    dbPreviewHint.textContent = '';
+
+    try {
+        const res = await fetch('/api/databases/preview-url', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ engine })
+        });
+        if (handleUnauthorized(res)) return;
+        if (seq !== dbPreviewRequestSeq) return;
+
+        const data = await parseJsonSafe(res);
+        if (!res.ok || !data.draftId || !data.connectionUrl) {
+            setDbPreviewVisible(false);
+            dbConnectionUrlPreview.value = '';
+            setFieldError('dbDraft', data.error || `Failed to generate database URL (HTTP ${res.status}).`);
+            return;
+        }
+
+        activeDbDraft = {
+            id: data.draftId,
+            engine: data.engine || engine,
+            connectionUrl: data.connectionUrl,
+            expiresAt: data.expiresAt || null,
+            seedFileName: null
+        };
+
+        dbConnectionUrlPreview.value = activeDbDraft.connectionUrl;
+        copyDbUrlBtn.disabled = false;
+        if (dbSeedFileInput) dbSeedFileInput.disabled = false;
+
+        if (activeDbDraft.engine === 'sqlite') {
+            dbPreviewHint.textContent =
+                'SQLite file will be created (or imported from your attached file) and mounted inside the container on deploy. Copy this path into any env variable (e.g. DB_PATH or DATABASE_URL).';
+        } else {
+            dbPreviewHint.textContent =
+                'Database and user will be provisioned (and your SQL dump imported if attached) on deploy. Copy this URL into any env variable (e.g. DATABASE_URL or DB_URI).';
+        }
+    } catch (err) {
+        if (seq !== dbPreviewRequestSeq) return;
+        setDbPreviewVisible(false);
+        dbConnectionUrlPreview.value = '';
+        setFieldError('dbDraft', `Network error generating database URL: ${err.message}`);
+    } finally {
+        if (seq === dbPreviewRequestSeq) {
+            isFetchingDbPreview = false;
+        }
+    }
+}
+
+async function handleSeedFileUpload(file) {
+    if (!file) return;
+    setFieldError('dbDraft', '');
+
+    if (!activeDbDraft.id) {
+        setFieldError('dbDraft', 'Select a database engine first before attaching a file.');
+        return;
+    }
+
+    const draftIdAtStart = activeDbDraft.id;
+    const engineAtStart = activeDbDraft.engine;
+    isUploadingDbSeed = true;
+    dbSeedStatusText.textContent = `Uploading & validating "${file.name}"...`;
+    clearDbSeedBtn.classList.add('hidden');
+
+    try {
+        const res = await fetch(`/api/databases/drafts/${encodeURIComponent(draftIdAtStart)}/seed`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-File-Name': encodeURIComponent(file.name)
+            },
+            body: file
+        });
+        if (handleUnauthorized(res)) return;
+        if (activeDbDraft.id !== draftIdAtStart) return;
+
+        const data = await parseJsonSafe(res);
+        if (!res.ok) {
+            resetSeedFileUI(engineAtStart);
+            setFieldError('dbDraft', data.error || `Failed to upload database file (HTTP ${res.status}).`);
+            return;
+        }
+
+        activeDbDraft.seedFileName = data.fileName || file.name;
+        const sizeKb = Math.max(1, Math.round((data.sizeBytes || file.size || 0) / 1024));
+        dbSeedStatusText.textContent = `Attached: ${activeDbDraft.seedFileName} (${sizeKb} KB) — ready to import on deploy`;
+        clearDbSeedBtn.classList.remove('hidden');
+    } catch (err) {
+        if (activeDbDraft.id !== draftIdAtStart) return;
+        resetSeedFileUI(engineAtStart);
+        setFieldError('dbDraft', `Upload failed: ${err.message}`);
+    } finally {
+        if (activeDbDraft.id === draftIdAtStart) {
+            isUploadingDbSeed = false;
+        }
+    }
 }
 
 function showFeedback(message, isError = false) {
@@ -97,6 +286,7 @@ export function syncWorkloadModeUI() {
     navEnvironmentLink.classList.toggle('hidden', isStatic);
 
     if (isStatic) {
+        resetDbDraftUI();
         buildCommandHelp.innerHTML = 'Optional static build step (e.g. <code>npm install && npm run build</code>). Leave blank for plain HTML/CSS/JS.';
         if (buildCommandInput.value.trim() === 'npm install') {
             buildCommandInput.value = '';
@@ -186,6 +376,16 @@ function validateAndBuildPayload() {
         fail('internalPort', 'Application listen port must be an integer between 80 and 65535.');
     }
 
+    if (!isStatic) {
+        if (isFetchingDbPreview) {
+            fail('dbDraft', 'Please wait for the database connection string to finish generating.');
+        } else if (isUploadingDbSeed) {
+            fail('dbDraft', 'Please wait for the database file upload to finish.');
+        } else if (dbEngineSelect && dbEngineSelect.value && !activeDbDraft.id) {
+            fail('dbDraft', 'Database URL was not generated. Reselect the database engine or choose None.');
+        }
+    }
+
     const envVars = {};
     if (!isStatic) {
         const rows = envListEl.querySelectorAll('.env-row');
@@ -241,7 +441,8 @@ function validateAndBuildPayload() {
             },
             operations: {
                 maintenanceMode: maintenanceToggle.checked
-            }
+            },
+            ...(!isStatic && activeDbDraft.id ? { databaseDraftId: activeDbDraft.id } : {})
         }
     };
 }
@@ -265,6 +466,14 @@ export function initDeployFormModule(callbacks = {}) {
     preDeployCommandInput = document.getElementById('preDeployCommand');
     startCommandInput = document.getElementById('startCommand');
     internalPortInput = document.getElementById('internalPort');
+    dbEngineSelect = document.getElementById('dbEngineSelect');
+    dbPreviewBox = document.getElementById('dbPreviewBox');
+    dbConnectionUrlPreview = document.getElementById('dbConnectionUrlPreview');
+    copyDbUrlBtn = document.getElementById('copyDbUrlBtn');
+    dbSeedFileInput = document.getElementById('dbSeedFileInput');
+    dbSeedStatusText = document.getElementById('dbSeedStatusText');
+    clearDbSeedBtn = document.getElementById('clearDbSeedBtn');
+    dbPreviewHint = document.getElementById('dbPreviewHint');
     envListEl = document.getElementById('env-list');
     addEnvBtn = document.getElementById('add-env-btn');
     customDomainInput = document.getElementById('customDomain');
@@ -289,6 +498,8 @@ export function initDeployFormModule(callbacks = {}) {
     refreshProjectsList = callbacks.fetchProjects || (async () => {});
     openProjectView = callbacks.openProjectDetail || (() => {});
 
+    resetDbDraftUI();
+
     serviceNameInput.addEventListener('input', () => {
         updateRoutePreview();
         setFieldError('serviceName', '');
@@ -298,6 +509,47 @@ export function initDeployFormModule(callbacks = {}) {
         syncWorkloadModeUI();
         setFieldError('computePlan', '');
     });
+
+    if (dbEngineSelect) {
+        dbEngineSelect.addEventListener('change', (e) => {
+            handleDbEngineSelection(e.target.value);
+        });
+    }
+
+    if (copyDbUrlBtn) {
+        copyDbUrlBtn.addEventListener('click', async () => {
+            if (!activeDbDraft.connectionUrl) return;
+            try {
+                await navigator.clipboard.writeText(activeDbDraft.connectionUrl);
+                copyDbUrlBtn.textContent = 'Copied';
+                setTimeout(() => { copyDbUrlBtn.textContent = 'Copy'; }, 1500);
+            } catch (_) {
+                dbConnectionUrlPreview.select();
+                copyDbUrlBtn.textContent = 'Select & Copy';
+                setTimeout(() => { copyDbUrlBtn.textContent = 'Copy'; }, 1800);
+            }
+        });
+    }
+
+    if (dbSeedFileInput) {
+        dbSeedFileInput.addEventListener('change', (e) => {
+            const file = e.target.files?.[0];
+            if (file) {
+                handleSeedFileUpload(file);
+            }
+        });
+    }
+
+    if (clearDbSeedBtn) {
+        clearDbSeedBtn.addEventListener('click', () => {
+            // Re-generate clean draft so any previously staged seed file is discarded
+            if (activeDbDraft.engine) {
+                handleDbEngineSelection(activeDbDraft.engine);
+            } else {
+                resetSeedFileUI('');
+            }
+        });
+    }
 
     repoUrlInput.addEventListener('input', () => setFieldError('repoUrl', ''));
     branchInput.addEventListener('input', () => setFieldError('branch', ''));
@@ -380,6 +632,8 @@ export function initDeployFormModule(callbacks = {}) {
                 return;
             }
 
+            resetDbDraftUI();
+
             showFeedback(data.message || `Deployment started for "${result.serviceName}".`, false);
             state.activeBottomProject = result.serviceName;
             bottomBuildTitle.textContent = `Deployment Pipeline — ${result.serviceName}`;
@@ -403,6 +657,7 @@ export function initDeployFormModule(callbacks = {}) {
     form.addEventListener('reset', () => {
         setTimeout(() => {
             clearAllFieldErrors();
+            resetDbDraftUI();
             hideFeedback();
             updateRoutePreview();
             syncWorkloadModeUI();

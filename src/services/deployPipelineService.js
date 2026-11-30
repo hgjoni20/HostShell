@@ -123,6 +123,19 @@ async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
         }
         logger.step('INIT', 'Docker Engine is online.');
 
+        if (config.database?.engine) {
+            const dbEngineLabel = String(config.database.engine).toUpperCase();
+            const seedNote = config.database.importedSeedName
+                ? ` (imported seed: ${config.database.importedSeedName})`
+                : '';
+
+            if (config.database.engine === 'sqlite' && config.database.containerFilePath) {
+                logger.step('DB', `Provisioned ${dbEngineLabel} database at ${config.database.containerFilePath}${seedNote}.`);
+            } else {
+                logger.step('DB', `Provisioned ${dbEngineLabel} database on internal network${seedNote}.`);
+            }
+        }
+
         currentStage = 'CLONE';
         const branch = config.build.branch || 'main';
         logger.step('CLONE', `Cloning repository (branch: ${branch})...`);

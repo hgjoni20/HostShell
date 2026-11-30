@@ -7,7 +7,7 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
     const onRaw = callbacks.onRaw || (() => {});
     const allowReplaceUnmanaged = Boolean(callbacks.allowReplaceUnmanaged);
 
-    const { general, networking, environment } = config;
+    const { general, networking, environment, database } = config;
     const containerName = normalizeServiceName(general.name);
     const imageTag = `minipaas/${containerName}:latest`;
     const plan = COMPUTE_PLANS[general.computePlan] || COMPUTE_PLANS.standard;
@@ -43,7 +43,13 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
     };
     const envArray = Object.entries(mergedEnv).map(([k, v]) => `${k}=${v}`);
     const internalPortStr = `${networking.internalPort}/tcp`;
-    const dockerNetwork = await resolveDockerNetwork(onRaw);
+
+    let dockerNetwork = await resolveDockerNetwork(onRaw);
+    const needsManagedDbNetwork = database?.engine === 'postgres' || database?.engine === 'mysql';
+    if (!dockerNetwork && needsManagedDbNetwork) {
+        dockerNetwork = (process.env.DOCKER_NETWORK && process.env.DOCKER_NETWORK.trim()) || 'paas-net';
+        onRaw(`Managed database (${database.engine}) requires Docker network; attaching to "${dockerNetwork}".`);
+    }
 
     const hostConfig = {
         PortBindings: {
@@ -57,6 +63,14 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
         CapDrop: ['ALL'],
         SecurityOpt: ['no-new-privileges:true']
     };
+
+    if (database?.engine === 'sqlite' && database.mountHostDir && database.mountContainerDir) {
+        hostConfig.Binds = [
+            ...(hostConfig.Binds || []),
+            `${database.mountHostDir}:${database.mountContainerDir}:rw`
+        ];
+        onStep('DEPLOY', `Mounting persistent SQLite storage at ${database.mountContainerDir}...`);
+    }
 
     if (dockerNetwork) {
         hostConfig.NetworkMode = dockerNetwork;
