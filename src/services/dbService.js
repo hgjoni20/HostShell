@@ -512,6 +512,23 @@ function updateProjectStatus(name, status, containerId = null) {
     }
 }
 
+function updateProjectSettings(name, userId, { repoUrl, branch, envJson, containerPort, url, configJson }) {
+    const now = new Date().toISOString();
+    const info = db.prepare(`
+        UPDATE projects
+        SET repo_url = ?,
+            branch = ?,
+            env_json = ?,
+            container_port = ?,
+            url = ?,
+            config_json = ?,
+            updated_at = ?
+        WHERE name = ? AND user_id = ?
+    `).run(repoUrl, branch, envJson, containerPort, url, configJson, now, name, userId);
+
+    return { changes: info.changes, updatedAt: now };
+}
+
 function updateProjectMaintenance(name, userId, enabled, configJson) {
     return db.prepare(`
         UPDATE projects
@@ -557,6 +574,7 @@ module.exports = {
     getProjectByName,
     getProjectByNameForUser,
     updateProjectStatus,
+    updateProjectSettings,
     updateProjectMaintenance,
     deleteProjectByNameForUser,
     vacuumInto

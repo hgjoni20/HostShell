@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { requireAuth } = require('../middlewares/authMiddleware');
-const { validateServicePayload, validateServiceNameParam } = require('../middlewares/validateService');
+const { validateServicePayload, validateServicePatchPayload, validateServiceNameParam } = require('../middlewares/validateService');
 const { MAX_DB_SEED_BYTES } = require('../services/dbProvisionService');
 const {
     systemStatus,
@@ -11,6 +11,7 @@ const {
     createOrDeployService,
     restartService,
     setMaintenanceMode,
+    updateServiceSettings,
     deleteService,
     fetchBuildLogs,
     fetchLogs,
@@ -76,6 +77,7 @@ router.get('/services', listServices);
 router.get('/services/check', checkContainersEndpoint);
 router.post('/services/deploy', deployRateLimit, validateServicePayload, createOrDeployService);
 router.post('/services/:name/restart', validateServiceNameParam, restartService);
+router.patch('/services/:name', validateServiceNameParam, validateServicePatchPayload, updateServiceSettings);
 router.patch('/services/:name/maintenance', validateServiceNameParam, setMaintenanceMode);
 router.delete('/services/:name', validateServiceNameParam, deleteService);
 router.get('/services/:name/build-logs', validateServiceNameParam, fetchBuildLogs);
