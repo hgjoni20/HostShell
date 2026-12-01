@@ -25,6 +25,7 @@ const {
     getProjectByNameForUser,
     updateProjectStatus,
     updateProjectMaintenance,
+    updateProjectSettings,
     deleteProjectByNameForUser
 } = require('../services/dbService');
 const {
@@ -340,6 +341,155 @@ async function setMaintenanceMode(req, res, next) {
     }
 }
 
+const MASKED_SECRET_VALUE = '••••••••';
+
+async function updateServiceSettings(req, res, next) {
+    const { name } = req.params;
+    try {
+        const project = getProjectByNameForUser(name, req.user.id);
+        if (!project) {
+            return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
+        }
+
+        if (activeDeploys.has(name)) {
+            return res.status(409).json({
+                success: false,
+                error: `Cannot update settings for "${name}" while a deployment is in progress.`
+            });
+        }
+
+        let existingConfig = {};
+        try {
+            existingConfig = JSON.parse(project.config_json || '{}');
+        } catch (_) {}
+
+        let existingEnv = {};
+        try {
+            existingEnv = JSON.parse(project.env_json || '{}');
+        } catch (_) {}
+        if (Object.keys(existingEnv).length === 0 && existingConfig.environment && typeof existingConfig.environment === 'object') {
+            existingEnv = existingConfig.environment;
+        }
+
+        const computePlan = project.compute_plan || existingConfig.general?.computePlan || 'standard';
+        const isStatic = computePlan === 'static';
+
+        const { build, deploy, networking, environment } = req.body;
+
+        const nextConfig = {
+            ...existingConfig,
+            general: {
+                ...(existingConfig.general || {}),
+                name: project.name,
+                computePlan
+            },
+            build: {
+                ...(existingConfig.build || {}),
+                repoUrl: project.repo_url || existingConfig.build?.repoUrl || '',
+                branch: project.branch || existingConfig.build?.branch || 'main'
+            },
+            deploy: {
+                ...(existingConfig.deploy || {})
+            },
+            networking: {
+                ...(existingConfig.networking || {}),
+                internalPort: project.container_port || existingConfig.networking?.internalPort || (isStatic ? 80 : 3000)
+            },
+            operations: {
+                ...(existingConfig.operations || {}),
+                maintenanceMode: Boolean(project.maintenance_mode)
+            },
+            environment: { ...existingEnv }
+        };
+
+        if (build) {
+            if (build.repoUrl !== undefined) nextConfig.build.repoUrl = build.repoUrl;
+            if (build.branch !== undefined) nextConfig.build.branch = build.branch;
+            if (build.rootDirectory !== undefined) nextConfig.build.rootDirectory = build.rootDirectory;
+            if (build.buildCommand !== undefined) nextConfig.build.buildCommand = build.buildCommand;
+            if (build.publishDirectory !== undefined) {
+                nextConfig.build.publishDirectory = build.publishDirectory;
+                nextConfig.deploy.publishDirectory = build.publishDirectory;
+            }
+        }
+
+        if (deploy) {
+            if (deploy.preDeployCommand !== undefined) {
+                nextConfig.deploy.preDeployCommand = deploy.preDeployCommand;
+            }
+            if (deploy.startCommand !== undefined) {
+                if (!isStatic && !deploy.startCommand) {
+                    return res.status(400).json({
+                        success: false,
+                        error: 'deploy.startCommand is required for container services.'
+                    });
+                }
+                nextConfig.deploy.startCommand = deploy.startCommand;
+            }
+        }
+
+        const prevCustomDomain = String(existingConfig.networking?.customDomain || '').trim().toLowerCase();
+        if (networking) {
+            if (networking.internalPort !== undefined && !isStatic) {
+                nextConfig.networking.internalPort = networking.internalPort;
+            }
+            if (networking.customDomain !== undefined) {
+                nextConfig.networking.customDomain = networking.customDomain;
+            }
+        }
+
+        if (environment) {
+            const mergedEnv = {};
+            for (const [k, rawVal] of Object.entries(environment)) {
+                const valStr = String(rawVal ?? '');
+                const keepExisting =
+                    (valStr === MASKED_SECRET_VALUE || valStr === '') &&
+                    Object.prototype.hasOwnProperty.call(existingEnv, k);
+                mergedEnv[k] = keepExisting ? existingEnv[k] : valStr;
+            }
+            nextConfig.environment = mergedEnv;
+        }
+
+        const nextUrl = buildPrimaryServiceUrl(name, nextConfig.networking, computePlan);
+        const nextCustomDomain = String(nextConfig.networking.customDomain || '').trim().toLowerCase();
+        let caddyApplied = false;
+
+        // If customDomain changed, sync Caddy immediately without breaking the current container's live port
+        if (prevCustomDomain !== nextCustomDomain) {
+            const liveCaddyConfig = {
+                ...nextConfig,
+                networking: {
+                    ...nextConfig.networking,
+                    internalPort: project.container_port || (isStatic ? 80 : 3000)
+                }
+            };
+            const caddyResult = await applyCaddyRoute(liveCaddyConfig, project.host_port);
+            caddyApplied = Boolean(caddyResult?.applied);
+        }
+
+        const { updatedAt } = updateProjectSettings(name, req.user.id, {
+            repoUrl: nextConfig.build.repoUrl,
+            branch: nextConfig.build.branch || 'main',
+            envJson: JSON.stringify(nextConfig.environment || {}),
+            containerPort: isStatic ? null : Number(nextConfig.networking.internalPort || 3000),
+            url: nextUrl,
+            configJson: JSON.stringify(nextConfig)
+        });
+
+        res.json({
+            success: true,
+            redeployRequired: true,
+            caddyApplied,
+            updatedAt,
+            message: caddyApplied
+                ? `Settings saved and Caddy domains updated for "${name}". Run Manual Deploy to apply runtime changes.`
+                : `Settings saved for "${name}". Run Manual Deploy to apply changes to the running service.`
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
 async function deleteService(req, res, next) {
     const { name } = req.params;
     try {
@@ -461,6 +611,7 @@ module.exports = {
     createOrDeployService,
     restartService,
     setMaintenanceMode,
+    updateServiceSettings,
     deleteService,
     fetchBuildLogs,
     fetchLogs,

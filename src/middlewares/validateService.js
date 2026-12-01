@@ -262,8 +262,166 @@ function validateServicePayload(req, res, next) {
     next();
 }
 
+function validateServicePatchPayload(req, res, next) {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        return res.status(400).json({ success: false, error: 'Request payload must be a JSON object.' });
+    }
+
+    const { build, deploy, networking, environment } = req.body;
+
+    if (
+        build === undefined &&
+        deploy === undefined &&
+        networking === undefined &&
+        environment === undefined
+    ) {
+        return res.status(400).json({
+            success: false,
+            error: 'Provide at least one section to update: build, deploy, networking, or environment.'
+        });
+    }
+
+    if (build !== undefined) {
+        if (typeof build !== 'object' || build === null || Array.isArray(build)) {
+            return res.status(400).json({ success: false, error: 'Invalid build configuration.' });
+        }
+
+        if (build.repoUrl !== undefined) {
+            const repoError = validateRepoUrl(build.repoUrl);
+            if (repoError) {
+                return res.status(400).json({ success: false, error: repoError });
+            }
+            build.repoUrl = build.repoUrl.trim();
+        }
+
+        if (build.branch !== undefined) {
+            const branch = String(build.branch).trim() || 'main';
+            if (
+                !BRANCH_REGEX.test(branch) ||
+                branch.startsWith('-') ||
+                branch.startsWith('/') ||
+                branch.endsWith('/') ||
+                branch.endsWith('.lock') ||
+                branch.includes('..') ||
+                branch.includes('//')
+            ) {
+                return res.status(400).json({ success: false, error: 'Invalid Git branch name.' });
+            }
+            build.branch = branch;
+        }
+
+        if (build.rootDirectory !== undefined) {
+            const rootDir = String(build.rootDirectory).trim();
+            if (rootDir !== '') {
+                const rootDirError = validateSafeRelativePath(rootDir, 'Root directory');
+                if (rootDirError) {
+                    return res.status(400).json({ success: false, error: rootDirError });
+                }
+            }
+            build.rootDirectory = rootDir;
+        }
+
+        if (build.publishDirectory !== undefined) {
+            const publishDir = String(build.publishDirectory).trim();
+            if (publishDir !== '') {
+                const publishError = validateSafeRelativePath(publishDir, 'Publish directory');
+                if (publishError) {
+                    return res.status(400).json({ success: false, error: publishError });
+                }
+            }
+            build.publishDirectory = publishDir || '.';
+        }
+
+        if (build.buildCommand !== undefined) {
+            const cmd = String(build.buildCommand ?? '').trim();
+            if (cmd.length > 500 || CONTROL_CHARS_REGEX.test(cmd)) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'build.buildCommand must be a single-line command up to 500 characters.'
+                });
+            }
+            build.buildCommand = cmd;
+        }
+    }
+
+    if (deploy !== undefined) {
+        if (typeof deploy !== 'object' || deploy === null || Array.isArray(deploy)) {
+            return res.status(400).json({ success: false, error: 'Invalid deploy configuration.' });
+        }
+
+        for (const field of ['preDeployCommand', 'startCommand']) {
+            if (deploy[field] !== undefined) {
+                const cmd = String(deploy[field] ?? '').trim();
+                if (cmd.length > 500 || CONTROL_CHARS_REGEX.test(cmd)) {
+                    return res.status(400).json({
+                        success: false,
+                        error: `deploy.${field} must be a single-line command up to 500 characters.`
+                    });
+                }
+                deploy[field] = cmd;
+            }
+        }
+    }
+
+    if (networking !== undefined) {
+        if (typeof networking !== 'object' || networking === null || Array.isArray(networking)) {
+            return res.status(400).json({ success: false, error: 'Invalid networking configuration.' });
+        }
+
+        if (networking.internalPort !== undefined && networking.internalPort !== '') {
+            const port = Number(networking.internalPort);
+            if (!Number.isInteger(port) || port < 80 || port > 65535) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Internal port must be an integer between 80 and 65535.'
+                });
+            }
+            networking.internalPort = port;
+        }
+
+        if (networking.customDomain !== undefined) {
+            const domain = String(networking.customDomain ?? '').trim().toLowerCase();
+            if (domain !== '' && !CUSTOM_DOMAIN_REGEX.test(domain)) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Custom domain must be a valid hostname (e.g., app.example.com) without protocol or path.'
+                });
+            }
+            networking.customDomain = domain;
+        }
+    }
+
+    if (environment !== undefined) {
+        if (typeof environment !== 'object' || environment === null || Array.isArray(environment)) {
+            return res.status(400).json({ success: false, error: 'Environment variables must be a key-value object.' });
+        }
+        const entries = Object.entries(environment);
+        if (entries.length > 100) {
+            return res.status(400).json({ success: false, error: 'Maximum of 100 environment variables allowed.' });
+        }
+        for (const [k, v] of entries) {
+            if (!ENV_KEY_REGEX.test(k)) {
+                return res.status(400).json({
+                    success: false,
+                    error: `Invalid environment variable name: "${k}".`
+                });
+            }
+            const valStr = String(v ?? '');
+            if (valStr.length > 4096 || valStr.includes('\0')) {
+                return res.status(400).json({
+                    success: false,
+                    error: `Invalid value for environment variable "${k}".`
+                });
+            }
+        }
+    }
+
+    next();
+}
+
 module.exports = {
     validateServicePayload,
+    validateServicePatchPayload,
     validateServiceNameParam,
     SERVICE_NAME_REGEX,
     CUSTOM_DOMAIN_REGEX
