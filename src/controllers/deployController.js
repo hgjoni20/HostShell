@@ -282,6 +282,138 @@ async function restartService(req, res, next) {
     }
 }
 
+async function redeployService(req, res, next) {
+    const { name } = req.params;
+    try {
+        const project = getProjectByNameForUser(name, req.user.id);
+        if (!project) {
+            return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
+        }
+
+        if (activeDeploys.has(name)) {
+            return res.status(409).json({
+                success: false,
+                error: `A deployment is already in progress for "${name}".`
+            });
+        }
+
+        let config = {};
+        try {
+            config = JSON.parse(project.config_json || '{}');
+        } catch (_) {
+            config = {};
+        }
+
+        let envObj = {};
+        try {
+            envObj = JSON.parse(project.env_json || '{}');
+        } catch (_) {}
+        if (Object.keys(envObj).length === 0 && config.environment && typeof config.environment === 'object') {
+            envObj = config.environment;
+        }
+
+        const computePlan = project.compute_plan || config.general?.computePlan || 'standard';
+        const isStatic = computePlan === 'static';
+
+        config.general = {
+            ...(config.general || {}),
+            name: project.name,
+            computePlan
+        };
+
+        config.build = {
+            ...(config.build || {}),
+            repoUrl: project.repo_url || config.build?.repoUrl || '',
+            branch: project.branch || config.build?.branch || 'main'
+        };
+
+        config.deploy = {
+            ...(config.deploy || {})
+        };
+
+        config.networking = {
+            ...(config.networking || {}),
+            internalPort: isStatic
+                ? 80
+                : Number(config.networking?.internalPort || project.container_port || 3000)
+        };
+
+        config.operations = {
+            ...(config.operations || {}),
+            maintenanceMode: Boolean(project.maintenance_mode)
+        };
+
+        config.environment = envObj;
+
+        if (!isStatic && project.db_engine === 'sqlite' && project.db_storage_path) {
+            config.database = {
+                engine: 'sqlite',
+                mountHostDir: path.dirname(project.db_storage_path),
+                mountContainerDir: SQLITE_CONTAINER_DIR,
+                containerFilePath: `${SQLITE_CONTAINER_DIR}/${path.basename(project.db_storage_path)}`,
+                importedSeedName: null
+            };
+        }
+
+        const repoError = config.build.repoUrl ? null : 'Repository URL is missing for this service.';
+        if (repoError) {
+            return res.status(400).json({ success: false, error: repoError });
+        }
+
+        const url = buildPrimaryServiceUrl(name, config.networking, computePlan);
+        const now = new Date().toISOString();
+
+        activeDeploys.add(name);
+
+        try {
+            const { hostPort, dbRecord, existed } = prepareDeploymentAtomic(
+                name,
+                req.user.id,
+                (allocatedPort) => ({
+                    id: project.id || `srv-${Date.now().toString(36)}`,
+                    user_id: req.user.id,
+                    name: project.name,
+                    repo_url: config.build.repoUrl,
+                    branch: config.build.branch || 'main',
+                    dockerfile_path: project.dockerfile_path || '',
+                    env_json: JSON.stringify(config.environment || {}),
+                    container_port: isStatic ? null : Number(config.networking.internalPort || 3000),
+                    host_port: isStatic ? null : (project.host_port || allocatedPort),
+                    url,
+                    compute_plan: computePlan,
+                    maintenance_mode: project.maintenance_mode ? 1 : 0,
+                    container_id: project.container_id || null,
+                    status: 'building',
+                    config_json: JSON.stringify(config),
+                    build_logs: '',
+                    last_error: null,
+                    updated_at: now
+                }),
+                { isStatic }
+            );
+
+            setImmediate(() => runDeployPipeline(name, config, hostPort, existed));
+
+            res.status(202).json({
+                success: true,
+                message: `Manual redeploy started for "${name}".`,
+                service: {
+                    id: dbRecord.id,
+                    status: 'building',
+                    url,
+                    previewUrl: `/preview/${name}/`,
+                    updatedAt: now
+                }
+            });
+        } catch (err) {
+            activeDeploys.delete(name);
+            throw err;
+        }
+    } catch (err) {
+        next(err);
+    }
+}
+
 async function setMaintenanceMode(req, res, next) {
     const { name } = req.params;
     try {
@@ -610,6 +742,7 @@ module.exports = {
     uploadDatabaseSeed,
     createOrDeployService,
     restartService,
+    redeployService,
     setMaintenanceMode,
     updateServiceSettings,
     deleteService,

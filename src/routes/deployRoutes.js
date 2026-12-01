@@ -10,6 +10,7 @@ const {
     uploadDatabaseSeed,
     createOrDeployService,
     restartService,
+    redeployService,
     setMaintenanceMode,
     updateServiceSettings,
     deleteService,
@@ -77,6 +78,7 @@ router.get('/services', listServices);
 router.get('/services/check', checkContainersEndpoint);
 router.post('/services/deploy', deployRateLimit, validateServicePayload, createOrDeployService);
 router.post('/services/:name/restart', validateServiceNameParam, restartService);
+router.post('/services/:name/redeploy', deployRateLimit, validateServiceNameParam, redeployService);
 router.patch('/services/:name', validateServiceNameParam, validateServicePatchPayload, updateServiceSettings);
 router.patch('/services/:name/maintenance', validateServiceNameParam, setMaintenanceMode);
 router.delete('/services/:name', validateServiceNameParam, deleteService);
