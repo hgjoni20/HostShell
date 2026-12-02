@@ -1,6 +1,7 @@
 const { normalizeServiceName } = require('../caddyService');
 const { docker, COMPUTE_PLANS, resolveDockerNetwork } = require('./client');
 const { generateDockerfile, runDockerBuild } = require('./builder');
+const { PRUNE_ON_DEPLOY, pruneDockerArtifacts, removeServiceImage } = require('./cleanup');
 
 async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) {
     const onStep = callbacks.onStep || (() => {});
@@ -9,7 +10,8 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
 
     const { general, networking, environment, database } = config;
     const containerName = normalizeServiceName(general.name);
-    const imageTag = `minipaas/${containerName}:latest`;
+    const imagePrefix = (process.env.IMAGE_PREFIX || 'minipaas').trim() || 'minipaas';
+    const imageTag = `${imagePrefix}/${containerName}:latest`;
     const plan = COMPUTE_PLANS[general.computePlan] || COMPUTE_PLANS.standard;
 
     const dockerfilePath = generateDockerfile(buildDir, config, onStep);
@@ -92,6 +94,10 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
     await container.start();
     onStep('DEPLOY', `Container started (ID: ${container.id.slice(0, 12)}).`);
 
+    if (PRUNE_ON_DEPLOY) {
+        pruneDockerArtifacts({ onRaw }).catch(() => {});
+    }
+
     return { containerId: container.id, dockerfilePath };
 }
 
@@ -120,6 +126,7 @@ async function removeContainer(serviceName) {
     const container = docker.getContainer(normalizeServiceName(serviceName));
     await container.stop().catch(() => {});
     await container.remove({ force: true }).catch(() => {});
+    await removeServiceImage(serviceName);
 }
 
 module.exports = {
