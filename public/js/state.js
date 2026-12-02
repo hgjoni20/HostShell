@@ -7,7 +7,6 @@ export const state = {
     activeView: 'auth', // 'auth' | 'dashboard' | 'newProject' | 'projectDetail' | 'userSettings'
     cachedProjects: [],
     projectSearchQuery: '',
-    activeBottomProject: null,
     activeDetailProject: null,
     activeDetailSection: 'logs', // 'logs' | 'metrics' | 'settings'
     activeSettingsTab: 'general', // 'general' | 'build' | 'deploy' | 'env'
