@@ -1,4 +1,3 @@
-import { state } from './state.js';
 import {
     SLUG_REGEX,
     BRANCH_REGEX,
@@ -9,7 +8,6 @@ import {
     isValidRelPath
 } from './utils.js';
 import { parseJsonSafe, handleUnauthorized } from './api.js';
-import { renderPipelineLogs, fetchBottomBuildLogs } from './logs.js';
 
 let form;
 let serviceNameInput;
@@ -46,15 +44,8 @@ let deployFeedbackEl;
 let submitDeployBtn;
 let prefixes;
 
-let bottomBuildConsole;
-let bottomBuildTitle;
-let bottomBuildBadge;
-let bottomBuildTerminal;
-let openDeployedProjectBtn;
-let closeBottomConsoleBtn;
-
 let refreshProjectsList = async () => {};
-let openProjectView = () => {};
+let openProjectView = async () => {};
 
 let activeDbDraft = {
     id: null,
@@ -488,15 +479,8 @@ export function initDeployFormModule(callbacks = {}) {
         document.getElementById('startPrefix')
     ];
 
-    bottomBuildConsole = document.getElementById('bottomBuildConsole');
-    bottomBuildTitle = document.getElementById('bottomBuildTitle');
-    bottomBuildBadge = document.getElementById('bottomBuildBadge');
-    bottomBuildTerminal = document.getElementById('bottomBuildTerminal');
-    openDeployedProjectBtn = document.getElementById('openDeployedProjectBtn');
-    closeBottomConsoleBtn = document.getElementById('closeBottomConsoleBtn');
-
     refreshProjectsList = callbacks.fetchProjects || (async () => {});
-    openProjectView = callbacks.openProjectDetail || (() => {});
+    openProjectView = callbacks.openProjectDetail || (async () => {});
 
     resetDbDraftUI();
 
@@ -542,7 +526,6 @@ export function initDeployFormModule(callbacks = {}) {
 
     if (clearDbSeedBtn) {
         clearDbSeedBtn.addEventListener('click', () => {
-            // Re-generate clean draft so any previously staged seed file is discarded
             if (activeDbDraft.engine) {
                 handleDbEngineSelection(activeDbDraft.engine);
             } else {
@@ -593,16 +576,6 @@ export function initDeployFormModule(callbacks = {}) {
         maintenanceStatusText.textContent = maintenanceToggle.checked ? 'Enabled' : 'Disabled';
     });
 
-    openDeployedProjectBtn.addEventListener('click', () => {
-        if (state.activeBottomProject) {
-            openProjectView(state.activeBottomProject);
-        }
-    });
-
-    closeBottomConsoleBtn.addEventListener('click', () => {
-        bottomBuildConsole.classList.add('hidden');
-    });
-
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         hideFeedback();
@@ -633,19 +606,11 @@ export function initDeployFormModule(callbacks = {}) {
             }
 
             resetDbDraftUI();
-
-            showFeedback(data.message || `Deployment started for "${result.serviceName}".`, false);
-            state.activeBottomProject = result.serviceName;
-            bottomBuildTitle.textContent = `Deployment Pipeline — ${result.serviceName}`;
-            bottomBuildBadge.textContent = 'building';
-            bottomBuildBadge.className = 'state-badge building';
-            delete bottomBuildTerminal.dataset.renderKey;
-            renderPipelineLogs(bottomBuildTerminal, '', 'building');
-            bottomBuildConsole.classList.remove('hidden');
-
             await refreshProjectsList();
-            await fetchBottomBuildLogs();
-            bottomBuildConsole.scrollIntoView({ behavior: 'smooth' });
+            await openProjectView(result.serviceName, {
+                openRuntimeLogs: true,
+                startWatch: true
+            });
         } catch (err) {
             showFeedback(`Network error: ${err.message}`, true);
         } finally {

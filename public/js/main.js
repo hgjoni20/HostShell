@@ -1,6 +1,11 @@
 import { state } from './state.js';
 import { setUnauthorizedHandler } from './api.js';
-import { initLogsModule, fetchBottomBuildLogs, clearAllLogTerminals } from './logs.js';
+import {
+    initLogsModule,
+    clearAllLogTerminals,
+    isBuildWatchActive,
+    syncBuildWatch
+} from './logs.js';
 import { initProjectsModule, fetchSystemStatus, fetchProjects, clearProjectsGrid } from './projects.js';
 import { initProjectDetailModule, openProjectDetail, syncDetailHeader } from './projectDetail.js';
 import { initDeployFormModule, updateRoutePreview, syncWorkloadModeUI, hideFeedback } from './deployForm.js';
@@ -39,7 +44,6 @@ document.addEventListener('DOMContentLoaded', () => {
     initProjectsModule({
         onOpenProject: openProjectDetail,
         onDetailProjectUpdated: syncDetailHeader,
-        onRefreshBottomLogs: fetchBottomBuildLogs,
         onProjectsLoaded: syncUserSettingsInfo
     });
 
@@ -64,10 +68,8 @@ document.addEventListener('DOMContentLoaded', () => {
             await fetchProjects();
         },
         onPollTick: async () => {
+            if (isBuildWatchActive()) return;
             await fetchProjects();
-            if (state.activeView === 'newProject') {
-                await fetchBottomBuildLogs();
-            }
         },
         onLeaveWorkspace: () => {
             clearProjectsGrid();
@@ -80,6 +82,8 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('brandHomeBtn')?.addEventListener('click', () => {
         if (!state.currentUser) return;
         state.activeDetailProject = null;
+        state.containerLogsLoaded = false;
+        syncBuildWatch();
         navigateTo('dashboard', 'Deployment Workspace');
     });
 

@@ -1,9 +1,15 @@
 import { state } from './state.js';
 import { escapeHtml, getProjectPlan, isStaticService, normalizeDisplayStatus } from './utils.js';
 import { parseJsonSafe, handleUnauthorized } from './api.js';
-import { fetchContainerLogsOnDemand, resetDetailLogsUI, setProjectLogMode } from './logs.js';
+import {
+    fetchContainerLogsOnDemand,
+    resetDetailLogsUI,
+    setProjectLogMode,
+    startBuildWatch,
+    syncBuildWatch,
+    clearDetailLogsForNewBuild
+} from './logs.js';
 
-let bottomBuildConsole;
 let backToWorkspaceBtn;
 let detailNameEl;
 let detailStatusBadge;
@@ -233,6 +239,7 @@ export function syncDetailHeader(srv) {
     const isStatic = isStaticService(srv);
     const displayStatus = normalizeDisplayStatus(srv.status, srv);
     const isMaintenance = displayStatus === 'maintenance' || Boolean(srv.operations?.maintenanceMode || srv.maintenance_mode);
+    const isBuilding = displayStatus === 'building' || srv.status === 'building';
     const plan = getProjectPlan(srv);
     const planSpec = PLAN_SPECS[plan] || PLAN_SPECS.standard;
     const branch = srv.build?.branch || srv.branch || 'main';
@@ -263,9 +270,15 @@ export function syncDetailHeader(srv) {
     // Meta cards
     if (detailMetaStatusText) detailMetaStatusText.textContent = displayStatus.toUpperCase();
     if (detailMetaStatusSub) {
-        detailMetaStatusSub.textContent = isMaintenance
-            ? 'Returning HTTP 503 Maintenance'
-            : (displayStatus === 'live' || displayStatus === 'static' ? 'Serving live traffic via Caddy' : 'Container not routing traffic');
+        if (isBuilding) {
+            detailMetaStatusSub.textContent = 'Building & verifying startup health check...';
+        } else if (isMaintenance) {
+            detailMetaStatusSub.textContent = 'Returning HTTP 503 Maintenance';
+        } else if (displayStatus === 'live' || displayStatus === 'static') {
+            detailMetaStatusSub.textContent = 'Serving live traffic via Caddy';
+        } else {
+            detailMetaStatusSub.textContent = 'Container not routing traffic';
+        }
     }
 
     if (detailMaintenanceBtn) {
@@ -298,10 +311,17 @@ export function syncDetailHeader(srv) {
     if (metricCpuLimit) metricCpuLimit.textContent = planSpec.cpu;
     if (metricNetName) metricNetName.textContent = isStatic ? 'caddy-static' : 'paas-net';
     if (metricStateText) metricStateText.textContent = displayStatus.toUpperCase();
-    if (metricStateNote) metricStateNote.textContent = isMaintenance ? 'Traffic paused (503)' : 'Live status synced';
+    if (metricStateNote) {
+        metricStateNote.textContent = isBuilding
+            ? 'Deployment & health verification running'
+            : (isMaintenance ? 'Traffic paused (503)' : 'Live status synced');
+    }
 
-    if (detailRestartBtn) detailRestartBtn.disabled = isStatic;
-    if (detailQuickRestartBtn) detailQuickRestartBtn.disabled = isStatic;
+    if (detailRestartBtn) detailRestartBtn.disabled = isStatic || isBuilding;
+    if (detailQuickRestartBtn) detailQuickRestartBtn.disabled = isStatic || isBuilding;
+    if (detailManualDeployBtn && detailManualDeployBtn.textContent !== 'Deploying...') {
+        detailManualDeployBtn.disabled = isBuilding;
+    }
 
     deleteConfirmSlug.textContent = name;
 }
@@ -381,35 +401,45 @@ async function triggerRestart() {
 }
 
 async function triggerManualDeploy() {
-    if (!state.activeDetailProject) return;
+    const projectName = state.activeDetailProject;
+    if (!projectName) return;
+
     detailManualDeployBtn.disabled = true;
     detailManualDeployBtn.textContent = 'Deploying...';
     clearDetailAction();
 
     try {
         const res = await fetch(
-            `/api/services/${encodeURIComponent(state.activeDetailProject)}/redeploy`,
+            `/api/services/${encodeURIComponent(projectName)}/redeploy`,
             { method: 'POST', credentials: 'same-origin' }
         );
         if (handleUnauthorized(res)) return;
-        if (res.status === 404) {
-            showDetailAction('One-click redeploy backend endpoint is scheduled for Phase 2 (POST /api/services/:name/redeploy).', true);
-            return;
-        }
         const data = await parseJsonSafe(res);
         if (!res.ok) {
             showDetailAction(data.error || `Redeploy failed (HTTP ${res.status}).`, true);
             return;
         }
+
+        // Optimistically switch header to building so UI reflects new deploy immediately
+        const activeSrv = getActiveProjectObj();
+        if (activeSrv) {
+            activeSrv.status = 'building';
+            activeSrv.lastError = null;
+            syncDetailHeader(activeSrv);
+        }
+
         showDetailAction(data.message || 'Manual redeploy triggered.', false);
         setProjectDetailSection('logs');
-        setProjectLogMode('runtime', true);
-        await refreshProjectsList();
+        setProjectLogMode('runtime', false);
+        clearDetailLogsForNewBuild();
+        startBuildWatch(projectName);
     } catch (err) {
         showDetailAction(`Manual deploy error: ${err.message}`, true);
     } finally {
-        detailManualDeployBtn.disabled = false;
         detailManualDeployBtn.textContent = 'Manual Deploy';
+        const srv = getActiveProjectObj();
+        const isBuilding = Boolean(srv && (normalizeDisplayStatus(srv.status, srv) === 'building' || srv.status === 'building'));
+        detailManualDeployBtn.disabled = isBuilding;
     }
 }
 
@@ -430,12 +460,6 @@ async function saveProjectPatch(payload, feedbackEl, btnEl) {
             }
         );
         if (handleUnauthorized(res)) return;
-        if (res.status === 404) {
-            const msg = 'Update endpoint (PATCH /api/services/:name) is scheduled for Phase 2.';
-            if (feedbackEl) feedbackEl.textContent = msg;
-            showDetailAction(msg, true);
-            return;
-        }
         const data = await parseJsonSafe(res);
         if (!res.ok) {
             const msg = data.error || `Save failed (HTTP ${res.status}).`;
@@ -514,8 +538,11 @@ function collectEditedEnvVars() {
     return envVars;
 }
 
-export async function openProjectDetail(name) {
-    const srv = state.cachedProjects.find((p) => (p.general?.name || p.name) === name);
+export async function openProjectDetail(name, options = {}) {
+    const openRuntimeLogs = Boolean(options?.openRuntimeLogs);
+    const forceWatch = Boolean(options?.startWatch);
+    let srv = state.cachedProjects.find((p) => (p.general?.name || p.name) === name) || null;
+
     state.activeDetailProject = name;
     clearDetailAction();
     resetDetailLogsUI(Boolean(srv && isStaticService(srv)));
@@ -539,8 +566,30 @@ export async function openProjectDetail(name) {
         detailNameEl.textContent = name;
         deleteConfirmSlug.textContent = name;
         await refreshProjectsList();
-        const refreshed = getActiveProjectObj();
-        if (refreshed) populateSettingsForm(refreshed);
+        srv = getActiveProjectObj();
+        if (srv) {
+            syncDetailHeader(srv);
+            populateSettingsForm(srv);
+        }
+    }
+
+    const isBuilding = Boolean(
+        forceWatch ||
+        (srv && (normalizeDisplayStatus(srv.status, srv) === 'building' || srv.status === 'building'))
+    );
+
+    if (openRuntimeLogs || isBuilding) {
+        setProjectLogMode('runtime', false);
+        if (forceWatch) {
+            clearDetailLogsForNewBuild();
+            startBuildWatch(name);
+        } else if (isBuilding) {
+            startBuildWatch(name);
+        } else {
+            await fetchContainerLogsOnDemand();
+        }
+    } else {
+        syncBuildWatch();
     }
 
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -550,12 +599,12 @@ export function closeProjectDetail() {
     closeDrawer();
     state.activeDetailProject = null;
     state.containerLogsLoaded = false;
+    syncBuildWatch();
     navigateTo('dashboard', 'Deployment Workspace');
     window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 export function initProjectDetailModule(callbacks = {}) {
-    bottomBuildConsole = document.getElementById('bottomBuildConsole');
     backToWorkspaceBtn = document.getElementById('backToWorkspaceBtn');
     detailNameEl = document.getElementById('detailName');
     detailStatusBadge = document.getElementById('detailStatusBadge');
@@ -806,10 +855,6 @@ export function initProjectDetailModule(callbacks = {}) {
                 return;
             }
 
-            if (state.activeBottomProject === state.activeDetailProject) {
-                state.activeBottomProject = null;
-                bottomBuildConsole.classList.add('hidden');
-            }
             closeProjectDetail();
             await refreshProjectsList();
         } catch (err) {

@@ -1,6 +1,7 @@
 import { state } from './state.js';
 import { escapeHtml, getProjectPlan, normalizeDisplayStatus } from './utils.js';
 import { parseJsonSafe, handleUnauthorized } from './api.js';
+import { syncBuildWatch, setLogsRefreshCallback } from './logs.js';
 
 let engineStatusPill;
 let engineStatusText;
@@ -15,12 +16,14 @@ let statOfflineProjects;
 
 let onOpenProject = () => {};
 let onDetailProjectUpdated = () => {};
-let onRefreshBottomLogs = async () => {};
 let onProjectsLoaded = () => {};
 
 export async function fetchSystemStatus() {
     try {
-        const res = await fetch('/api/system/status', { credentials: 'same-origin' });
+        const res = await fetch('/api/system/status', {
+            credentials: 'same-origin',
+            cache: 'no-store'
+        });
         if (handleUnauthorized(res)) return;
         const data = await parseJsonSafe(res);
         if (res.ok && data.docker?.ok) {
@@ -112,7 +115,10 @@ export function clearProjectsGrid() {
 
 export async function fetchProjects() {
     try {
-        const res = await fetch('/api/services', { credentials: 'same-origin' });
+        const res = await fetch('/api/services', {
+            credentials: 'same-origin',
+            cache: 'no-store'
+        });
         if (handleUnauthorized(res)) return;
         const data = await parseJsonSafe(res);
         if (!res.ok) {
@@ -131,6 +137,8 @@ export async function fetchProjects() {
                 onDetailProjectUpdated(updated);
             }
         }
+
+        syncBuildWatch();
     } catch (err) {
         projectsGridEl.innerHTML = `<p class="field-error">${escapeHtml(`Network error loading projects: ${err.message}`)}</p>`;
     }
@@ -150,8 +158,9 @@ export function initProjectsModule(callbacks = {}) {
 
     onOpenProject = callbacks.onOpenProject || (() => {});
     onDetailProjectUpdated = callbacks.onDetailProjectUpdated || (() => {});
-    onRefreshBottomLogs = callbacks.onRefreshBottomLogs || (async () => {});
     onProjectsLoaded = callbacks.onProjectsLoaded || (() => {});
+
+    setLogsRefreshCallback(fetchProjects);
 
     projectsGridEl.addEventListener('click', (e) => {
         const tile = e.target.closest('button[data-open-project]');
@@ -169,7 +178,6 @@ export function initProjectsModule(callbacks = {}) {
     refreshProjectsBtn.addEventListener('click', async () => {
         await fetchSystemStatus();
         await fetchProjects();
-        await onRefreshBottomLogs();
     });
 
     // ScrollSpy inside New Project Form view

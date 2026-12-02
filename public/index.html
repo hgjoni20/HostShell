@@ -409,26 +409,7 @@
                     <button type="submit" id="submitDeployBtn" class="btn-primary">Deploy Workload</button>
                 </div>
             </form>
-
-            <!-- BOTTOM LIVE BUILD LOGS (Opens ONLY after successful form submit) -->
-            <section id="bottomBuildConsole" class="panel hidden">
-                <div class="panel-header panel-header-flex">
-                    <div>
-                        <div style="display:flex;align-items:center;gap:0.65rem;">
-                            <h2 id="bottomBuildTitle">Deployment Pipeline</h2>
-                            <span id="bottomBuildBadge" class="state-badge building">building</span>
-                        </div>
-                        <p class="panel-subtitle">Real-time standardized build progress</p>
-                    </div>
-                    <div style="display:flex;gap:0.5rem;">
-                        <button type="button" id="openDeployedProjectBtn" class="btn-secondary">Open Project View →</button>
-                        <button type="button" id="closeBottomConsoleBtn" class="btn-secondary">Close</button>
-                    </div>
-                </div>
-                <div class="logs-section">
-                    <pre id="bottomBuildTerminal" class="terminal-box">Initializing deployment pipeline...</pre>
-                </div>
-            </section>
+            
         </main>
 
         <aside class="right-nav">
