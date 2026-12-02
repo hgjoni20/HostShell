@@ -426,6 +426,52 @@ async function removeSqliteServiceDir(serviceName) {
     }
 }
 
+async function dropProvisionedDatabase({ engine, dbName, dbUser }) {
+    if (!engine || !dbName || !IDENTIFIER_REGEX.test(dbName)) {
+        return;
+    }
+    const safeUser = dbUser && IDENTIFIER_REGEX.test(dbUser) ? dbUser : null;
+
+    if (engine === 'postgres') {
+        const container = process.env.PG_CONTAINER || 'hostshell-postgres';
+        const adminUser = process.env.PG_SUPERUSER || 'postgres';
+        const pgPassword = process.env.PG_SUPERUSER_PASSWORD || '';
+
+        await execFileAsync('docker', [
+            'exec', '-e', `PGPASSWORD=${pgPassword}`, container,
+            'psql', '-U', adminUser, '-v', 'ON_ERROR_STOP=1',
+            '-c', `DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE);`
+        ]).catch(async () => {
+            await execFileAsync('docker', [
+                'exec', '-e', `PGPASSWORD=${pgPassword}`, container,
+                'psql', '-U', adminUser, '-c', `DROP DATABASE IF EXISTS "${dbName}";`
+            ]).catch(() => {});
+        });
+
+        if (safeUser) {
+            await execFileAsync('docker', [
+                'exec', '-e', `PGPASSWORD=${pgPassword}`, container,
+                'psql', '-U', adminUser, '-c', `DROP USER IF EXISTS "${safeUser}";`
+            ]).catch(() => {});
+        }
+    } else if (engine === 'mysql') {
+        const container = process.env.MYSQL_CONTAINER || 'hostshell-mysql';
+        const rootPass = process.env.MYSQL_ROOT_PASSWORD || '';
+        const statements = [`DROP DATABASE IF EXISTS \`${dbName}\`;`];
+        if (safeUser) {
+            statements.push(`DROP USER IF EXISTS '${safeUser}'@'%';`);
+        }
+        statements.push('FLUSH PRIVILEGES;');
+
+        const args = ['exec'];
+        if (rootPass) {
+            args.push('-e', `MYSQL_PWD=${rootPass}`);
+        }
+        args.push(container, 'mysql', '-u', 'root', '-e', statements.join(' '));
+        await execFileAsync('docker', args).catch(() => {});
+    }
+}
+
 module.exports = {
     SQLITE_DATA_DIR,
     SQLITE_CONTAINER_DIR,
@@ -436,5 +482,6 @@ module.exports = {
     generateDraftCredentials,
     stageDatabaseSeedFile,
     provisionDatabaseFromDraft,
-    removeSqliteServiceDir
+    removeSqliteServiceDir,
+    dropProvisionedDatabase
 };

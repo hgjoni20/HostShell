@@ -1,4 +1,7 @@
+const fs = require('fs');
+const path = require('path');
 const {
+    db,
     createUnverifiedUser,
     getUserByEmail,
     setUserOtp,
@@ -24,6 +27,20 @@ const {
     buildClearSessionCookie
 } = require('../services/authService');
 const { sendVerificationCodeEmail } = require('../services/mailService');
+const { removeContainer } = require('../services/dockerService');
+const {
+    removeCaddyRoute,
+    resolveSafeStaticDir,
+    STATIC_SERVE_ROOT
+} = require('../services/caddyService');
+const { activeDeploys } = require('../services/deployPipelineService');
+const { clearStaticPreviewCache } = require('../services/staticService');
+const {
+    SQLITE_DATA_DIR,
+    DB_SEED_STAGING_DIR,
+    removeSqliteServiceDir,
+    dropProvisionedDatabase
+} = require('../services/dbProvisionService');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -36,6 +53,50 @@ function getSecondsSince(isoString) {
     const ts = Date.parse(isoString);
     if (Number.isNaN(ts)) return Infinity;
     return Math.floor((Date.now() - ts) / 1000);
+}
+
+function removePathIfSafe(targetPath, allowedRoot) {
+    if (!targetPath || !allowedRoot) return;
+    const resolvedTarget = path.resolve(targetPath);
+    const resolvedRoot = path.resolve(allowedRoot);
+    if (resolvedTarget === resolvedRoot || !resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+        return;
+    }
+    try {
+        fs.rmSync(resolvedTarget, { recursive: true, force: true });
+    } catch (_) {}
+}
+
+function extractDbTargetFromProject(project, userDrafts) {
+    const engine = project.db_engine;
+    if (engine !== 'postgres' && engine !== 'mysql') {
+        return null;
+    }
+
+    const matchingDraft = userDrafts.find(
+        (d) => d.service_name === project.name && d.engine === engine && d.db_name
+    );
+    if (matchingDraft) {
+        return {
+            engine,
+            dbName: matchingDraft.db_name,
+            dbUser: matchingDraft.db_user || ''
+        };
+    }
+
+    try {
+        const envObj = JSON.parse(project.env_json || '{}');
+        if (envObj.DATABASE_URL) {
+            const parsed = new URL(envObj.DATABASE_URL);
+            const dbName = parsed.pathname.replace(/^\/+/, '');
+            const dbUser = decodeURIComponent(parsed.username || '');
+            if (dbName) {
+                return { engine, dbName, dbUser };
+            }
+        }
+    } catch (_) {}
+
+    return null;
 }
 
 async function register(req, res, next) {
@@ -270,4 +331,123 @@ function me(req, res) {
     return res.json({ success: true, authenticated: true, user });
 }
 
-module.exports = { register, verifyEmail, resendCode, login, logout, me };
+async function deleteAccount(req, res, next) {
+    try {
+        const cookies = parseCookies(req.headers.cookie);
+        const rawToken = cookies[SESSION_COOKIE_NAME];
+        const sessionUser = resolveSessionUser(rawToken);
+
+        if (!sessionUser) {
+            return res.status(401).json({
+                success: false,
+                error: 'Authentication required.'
+            });
+        }
+
+        const user = getUserByEmail(sessionUser.email);
+        if (!user || user.id !== sessionUser.id) {
+            return res.status(404).json({
+                success: false,
+                error: 'Account not found.'
+            });
+        }
+
+        if (user.id === 1) {
+            return res.status(403).json({
+                success: false,
+                error: 'Protected system account cannot be deleted.'
+            });
+        }
+
+        const userProjects = db.prepare('SELECT * FROM projects WHERE user_id = ?').all(user.id);
+        const busyProject = userProjects.find((proj) => activeDeploys.has(proj.name));
+        if (busyProject) {
+            return res.status(409).json({
+                success: false,
+                error: `Cannot delete account while deployment is active for "${busyProject.name}".`
+            });
+        }
+
+        const userDrafts = db.prepare(
+            'SELECT id, engine, db_name, db_user, service_name, seed_file_path FROM db_drafts WHERE user_id = ?'
+        ).all(user.id);
+
+        const buildsDir = path.resolve(
+            process.env.BUILDS_DIR || '/home/server/minipaas/builds'
+        );
+        const altStaticRoot = process.env.STATIC_DIR ? path.resolve(process.env.STATIC_DIR) : null;
+
+        for (const proj of userProjects) {
+            try {
+                await removeContainer(proj.name);
+            } catch (_) {}
+
+            try {
+                await removeCaddyRoute(proj.name);
+            } catch (_) {}
+
+            try {
+                clearStaticPreviewCache(proj.name);
+            } catch (_) {}
+
+            removePathIfSafe(path.join(buildsDir, proj.name), buildsDir);
+
+            try {
+                removePathIfSafe(resolveSafeStaticDir(proj.name), STATIC_SERVE_ROOT);
+            } catch (_) {}
+
+            if (altStaticRoot && altStaticRoot !== STATIC_SERVE_ROOT) {
+                removePathIfSafe(path.join(altStaticRoot, proj.name), altStaticRoot);
+            }
+
+            if (proj.db_engine === 'sqlite' || proj.db_storage_path) {
+                await removeSqliteServiceDir(proj.name);
+                if (proj.db_storage_path) {
+                    removePathIfSafe(proj.db_storage_path, SQLITE_DATA_DIR);
+                    removePathIfSafe(`${proj.db_storage_path}-wal`, SQLITE_DATA_DIR);
+                    removePathIfSafe(`${proj.db_storage_path}-shm`, SQLITE_DATA_DIR);
+                }
+            } else {
+                const dbTarget = extractDbTargetFromProject(proj, userDrafts);
+                if (dbTarget) {
+                    await dropProvisionedDatabase(dbTarget);
+                }
+            }
+        }
+
+        for (const draft of userDrafts) {
+            if (draft.seed_file_path) {
+                removePathIfSafe(draft.seed_file_path, DB_SEED_STAGING_DIR);
+            }
+        }
+
+        const purgeUserTransaction = db.transaction((targetUserId) => {
+            db.prepare('DELETE FROM projects WHERE user_id = ?').run(targetUserId);
+            db.prepare('DELETE FROM db_drafts WHERE user_id = ?').run(targetUserId);
+            db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetUserId);
+            const info = db.prepare('DELETE FROM users WHERE id = ?').run(targetUserId);
+            return info.changes;
+        });
+
+        const deletedCount = purgeUserTransaction(user.id);
+        if (deletedCount === 0) {
+            return res.status(404).json({
+                success: false,
+                error: 'Account could not be deleted.'
+            });
+        }
+
+        revokeSession(rawToken);
+        res.setHeader('Set-Cookie', buildClearSessionCookie(req));
+
+        return res.json({
+            success: true,
+            deletedProjects: userProjects.length,
+            message: 'Account and all associated resources deleted permanently.'
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
+module.exports = { register, verifyEmail, resendCode, login, logout, me, deleteAccount };

@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { register, verifyEmail, resendCode, login, logout, me } = require('../controllers/authController');
+const { register, verifyEmail, resendCode, login, logout, me, deleteAccount } = require('../controllers/authController');
 
 function createAuthRateLimit(maxAttempts, windowMs) {
     const hits = new Map();
@@ -35,5 +35,6 @@ router.post('/resend-code', otpLimiter, resendCode);
 router.post('/login', authLimiter, login);
 router.post('/logout', logout);
 router.get('/me', me);
+router.delete('/account', authLimiter, deleteAccount);
 
 module.exports = router;
