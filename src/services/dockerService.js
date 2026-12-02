@@ -6,6 +6,11 @@ const {
     removeContainer
 } = require('./docker/container');
 const { getContainerLogs } = require('./docker/logs');
+const {
+    pruneDockerArtifacts,
+    removeServiceImage,
+    startDockerCleanupScheduler
+} = require('./docker/cleanup');
 
 module.exports = {
     docker,
@@ -14,5 +19,8 @@ module.exports = {
     inspectContainerState,
     restartContainer,
     removeContainer,
-    getContainerLogs
+    getContainerLogs,
+    pruneDockerArtifacts,
+    removeServiceImage,
+    startDockerCleanupScheduler
 };
