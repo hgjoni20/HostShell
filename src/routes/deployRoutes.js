@@ -6,6 +6,7 @@ const { MAX_DB_SEED_BYTES } = require('../services/dbProvisionService');
 const {
     systemStatus,
     listServices,
+    checkServiceNameAvailability,
     previewDatabaseUrl,
     uploadDatabaseSeed,
     createOrDeployService,
@@ -13,6 +14,7 @@ const {
     redeployService,
     setMaintenanceMode,
     updateServiceSettings,
+    renameService,
     deleteService,
     fetchBuildLogs,
     fetchLogs,
@@ -76,10 +78,12 @@ router.post(
 );
 router.get('/services', listServices);
 router.get('/services/check', checkContainersEndpoint);
+router.get('/services/check-name', checkServiceNameAvailability);
 router.post('/services/deploy', deployRateLimit, validateServicePayload, createOrDeployService);
 router.post('/services/:name/restart', validateServiceNameParam, restartService);
 router.post('/services/:name/redeploy', deployRateLimit, validateServiceNameParam, redeployService);
 router.patch('/services/:name', validateServiceNameParam, validateServicePatchPayload, updateServiceSettings);
+router.patch('/services/:name/rename', validateServiceNameParam, renameService);
 router.patch('/services/:name/maintenance', validateServiceNameParam, setMaintenanceMode);
 router.delete('/services/:name', validateServiceNameParam, deleteService);
 router.get('/services/:name/build-logs', validateServiceNameParam, fetchBuildLogs);

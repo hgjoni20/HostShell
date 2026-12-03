@@ -10,6 +10,8 @@ import {
     clearDetailLogsForNewBuild
 } from './logs.js';
 
+const SERVICE_SLUG_REGEX = /^[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?$/;
+
 let backToWorkspaceBtn;
 let detailNameEl;
 let detailStatusBadge;
@@ -48,6 +50,10 @@ let metricStateNote;
 // Settings tabs
 let projectSettingsTabs;
 let projSetTabs = {};
+let editProjectNameInput;
+let saveProjectNameBtn;
+let editProjectNameStatus;
+let errEditProjectName;
 let detailMaintenanceToggle;
 let detailMaintenanceLabel;
 let detailRestartBtn;
@@ -95,6 +101,9 @@ let refreshProjectsList = async () => {};
 let navigateTo = () => {};
 
 let envEditorMode = 'kv'; // 'kv' | 'raw'
+let renameCheckTimer = null;
+let renameCheckSeq = 0;
+let renameNameAvailable = false;
 
 const PLAN_SPECS = {
     static: { ram: 'Static (Caddy)', cpu: 'Edge / File Host', label: 'Static · Caddy' },
@@ -113,6 +122,23 @@ function clearDetailAction() {
     if (!detailActionBanner) return;
     detailActionBanner.textContent = '';
     detailActionBanner.className = 'feedback-banner hidden';
+}
+
+function resetRenameControls(projectName = '') {
+    if (renameCheckTimer) {
+        clearTimeout(renameCheckTimer);
+        renameCheckTimer = null;
+    }
+    renameCheckSeq++;
+    renameNameAvailable = false;
+
+    if (editProjectNameInput) editProjectNameInput.value = projectName;
+    if (saveProjectNameBtn) {
+        saveProjectNameBtn.disabled = true;
+        saveProjectNameBtn.textContent = 'Rename';
+    }
+    if (editProjectNameStatus) editProjectNameStatus.textContent = '';
+    if (errEditProjectName) errEditProjectName.textContent = '';
 }
 
 function formatUpdatedTime(srv) {
@@ -205,7 +231,10 @@ function createEditEnvRow(key = '', val = '') {
 
 function populateSettingsForm(srv) {
     if (!srv) return;
+    const name = srv.general?.name || srv.name || '';
     const isStatic = isStaticService(srv);
+
+    resetRenameControls(name);
 
     if (editRepoUrl) editRepoUrl.value = srv.build?.repoUrl || srv.repo_url || '';
     if (editBranch) editBranch.value = srv.build?.branch || srv.branch || 'main';
@@ -326,6 +355,116 @@ export function syncDetailHeader(srv) {
     deleteConfirmSlug.textContent = name;
 }
 
+async function checkRenameAvailability(candidate, seq) {
+    try {
+        const res = await fetch(
+            `/api/services/check-name?name=${encodeURIComponent(candidate)}`,
+            { credentials: 'same-origin' }
+        );
+        if (seq !== renameCheckSeq) return;
+        if (handleUnauthorized(res)) return;
+
+        const data = await parseJsonSafe(res);
+        if (seq !== renameCheckSeq) return;
+
+        if (!res.ok) {
+            renameNameAvailable = false;
+            if (saveProjectNameBtn) saveProjectNameBtn.disabled = true;
+            if (editProjectNameStatus) editProjectNameStatus.textContent = '';
+            if (errEditProjectName) errEditProjectName.textContent = data.error || 'Could not validate name.';
+            return;
+        }
+
+        if (data.available) {
+            renameNameAvailable = true;
+            if (saveProjectNameBtn) saveProjectNameBtn.disabled = false;
+            if (editProjectNameStatus) editProjectNameStatus.textContent = `✓ "${candidate}" is available`;
+            if (errEditProjectName) errEditProjectName.textContent = '';
+        } else {
+            renameNameAvailable = false;
+            if (saveProjectNameBtn) saveProjectNameBtn.disabled = true;
+            if (editProjectNameStatus) editProjectNameStatus.textContent = '';
+            if (errEditProjectName) errEditProjectName.textContent = data.reason || `"${candidate}" is already taken.`;
+        }
+    } catch (err) {
+        if (seq !== renameCheckSeq) return;
+        renameNameAvailable = false;
+        if (saveProjectNameBtn) saveProjectNameBtn.disabled = true;
+        if (editProjectNameStatus) editProjectNameStatus.textContent = '';
+        if (errEditProjectName) errEditProjectName.textContent = `Validation error: ${err.message}`;
+    }
+}
+
+async function handleProjectRename() {
+    const oldName = state.activeDetailProject;
+    const newName = String(editProjectNameInput?.value || '').trim().toLowerCase();
+
+    if (!oldName || !newName || oldName === newName || !renameNameAvailable) return;
+    if (!SERVICE_SLUG_REGEX.test(newName)) {
+        if (errEditProjectName) errEditProjectName.textContent = 'Use 2–50 lowercase letters, digits, or hyphens.';
+        return;
+    }
+
+    if (saveProjectNameBtn) {
+        saveProjectNameBtn.disabled = true;
+        saveProjectNameBtn.textContent = 'Renaming...';
+    }
+    if (errEditProjectName) errEditProjectName.textContent = '';
+    if (editProjectNameStatus) editProjectNameStatus.textContent = 'Applying rename...';
+    clearDetailAction();
+
+    try {
+        const res = await fetch(
+            `/api/services/${encodeURIComponent(oldName)}/rename`,
+            {
+                method: 'PATCH',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ newName })
+            }
+        );
+        if (handleUnauthorized(res)) return;
+        const data = await parseJsonSafe(res);
+
+        if (!res.ok) {
+            const msg = data.error || `Rename failed (HTTP ${res.status}).`;
+            if (errEditProjectName) errEditProjectName.textContent = msg;
+            if (editProjectNameStatus) editProjectNameStatus.textContent = '';
+            showDetailAction(msg, true);
+            return;
+        }
+
+        const finalName = data.newName || newName;
+        state.activeDetailProject = finalName;
+        navigateTo('projectDetail', `Project · ${finalName}`);
+
+        if (deleteConfirmInput) deleteConfirmInput.value = '';
+        if (detailDeleteBtn) detailDeleteBtn.disabled = true;
+
+        showDetailAction(data.message || `Project renamed to "${finalName}".`, false);
+        await refreshProjectsList();
+
+        const updatedSrv = getActiveProjectObj();
+        if (updatedSrv) {
+            syncDetailHeader(updatedSrv);
+            populateSettingsForm(updatedSrv);
+        } else {
+            resetRenameControls(finalName);
+        }
+    } catch (err) {
+        const msg = `Rename error: ${err.message}`;
+        if (errEditProjectName) errEditProjectName.textContent = msg;
+        if (editProjectNameStatus) editProjectNameStatus.textContent = '';
+        showDetailAction(msg, true);
+    } finally {
+        if (saveProjectNameBtn) {
+            saveProjectNameBtn.textContent = 'Rename';
+            const currentVal = String(editProjectNameInput?.value || '').trim().toLowerCase();
+            saveProjectNameBtn.disabled = !renameNameAvailable || currentVal === state.activeDetailProject;
+        }
+    }
+}
+
 async function toggleMaintenanceMode(targetEnabled) {
     if (!state.activeDetailProject) return;
     clearDetailAction();
@@ -420,7 +559,6 @@ async function triggerManualDeploy() {
             return;
         }
 
-        // Optimistically switch header to building so UI reflects new deploy immediately
         const activeSrv = getActiveProjectObj();
         if (activeSrv) {
             activeSrv.status = 'building';
@@ -565,6 +703,7 @@ export async function openProjectDetail(name, options = {}) {
     } else {
         detailNameEl.textContent = name;
         deleteConfirmSlug.textContent = name;
+        resetRenameControls(name);
         await refreshProjectsList();
         srv = getActiveProjectObj();
         if (srv) {
@@ -597,6 +736,10 @@ export async function openProjectDetail(name, options = {}) {
 
 export function closeProjectDetail() {
     closeDrawer();
+    if (renameCheckTimer) {
+        clearTimeout(renameCheckTimer);
+        renameCheckTimer = null;
+    }
     state.activeDetailProject = null;
     state.containerLogsLoaded = false;
     syncBuildWatch();
@@ -644,6 +787,11 @@ export function initProjectDetailModule(callbacks = {}) {
         deploy: document.getElementById('projSetTab-deploy'),
         env: document.getElementById('projSetTab-env')
     };
+
+    editProjectNameInput = document.getElementById('editProjectNameInput');
+    saveProjectNameBtn = document.getElementById('saveProjectNameBtn');
+    editProjectNameStatus = document.getElementById('editProjectNameStatus');
+    errEditProjectName = document.getElementById('err-editProjectName');
 
     detailMaintenanceToggle = document.getElementById('detailMaintenanceToggle');
     detailMaintenanceLabel = document.getElementById('detailMaintenanceLabel');
@@ -699,6 +847,39 @@ export function initProjectDetailModule(callbacks = {}) {
     });
 
     detailManualDeployBtn?.addEventListener('click', triggerManualDeploy);
+
+    // Project Rename live validation + submit
+    editProjectNameInput?.addEventListener('input', () => {
+        if (renameCheckTimer) {
+            clearTimeout(renameCheckTimer);
+            renameCheckTimer = null;
+        }
+        const seq = ++renameCheckSeq;
+        renameNameAvailable = false;
+        if (saveProjectNameBtn) saveProjectNameBtn.disabled = true;
+
+        const candidate = editProjectNameInput.value.trim().toLowerCase();
+        if (!candidate || candidate === state.activeDetailProject) {
+            if (editProjectNameStatus) editProjectNameStatus.textContent = '';
+            if (errEditProjectName) errEditProjectName.textContent = '';
+            return;
+        }
+
+        if (!SERVICE_SLUG_REGEX.test(candidate)) {
+            if (editProjectNameStatus) editProjectNameStatus.textContent = '';
+            if (errEditProjectName) errEditProjectName.textContent = 'Use 2–50 lowercase letters, digits, or hyphens.';
+            return;
+        }
+
+        if (errEditProjectName) errEditProjectName.textContent = '';
+        if (editProjectNameStatus) editProjectNameStatus.textContent = 'Checking availability...';
+
+        renameCheckTimer = setTimeout(() => {
+            checkRenameAvailability(candidate, seq);
+        }, 350);
+    });
+
+    saveProjectNameBtn?.addEventListener('click', handleProjectRename);
 
     // Drawer events
     projectMenuToggleBtn?.addEventListener('click', () => {
