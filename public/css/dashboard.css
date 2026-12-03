@@ -25,6 +25,63 @@
     color: var(--text-primary);
 }
 
+/* Header Account Dropdown Menu */
+.account-dropdown {
+    position: absolute;
+    top: calc(100% + 0.45rem);
+    right: 0;
+    min-width: 185px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    padding: 0.35rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    z-index: 120;
+}
+
+.dropdown-item {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    color: var(--text-secondary);
+    border: none;
+    border-radius: 3px;
+    padding: 0.5rem 0.7rem;
+    font-size: 12.5px;
+    font-family: var(--font-sans);
+    cursor: pointer;
+    transition: background-color 0.15s, color 0.15s;
+}
+
+.dropdown-item:hover {
+    background: var(--bg-input);
+    color: var(--text-primary);
+}
+
+.dropdown-item-danger {
+    color: #fca5a5;
+}
+
+.dropdown-item-danger:hover {
+    background: rgba(239, 68, 68, 0.14);
+    color: #fecaca;
+}
+
+/* Modal Backdrop for Confirmations */
+.modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.68);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 1.5rem;
+    overflow-y: auto;
+    z-index: 150;
+}
+
 /* Dashboard Wrapper (View 1) */
 .dashboard-wrapper {
     max-width: 1180px;

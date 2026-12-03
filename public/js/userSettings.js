@@ -1,5 +1,6 @@
 import { state } from './state.js';
 import { parseJsonSafe, handleUnauthorized } from './api.js';
+import { escapeHtml } from './utils.js';
 
 const STORAGE_KEY = 'hostshell_ui_prefs';
 
@@ -16,8 +17,18 @@ let prefAutoPollLabel;
 let deleteAccountBtn;
 let deleteAccountFeedback;
 
+let deleteAccountModal;
+let deleteAccountProjectBlock;
+let deleteAccountProjectList;
+let deleteAccountPasswordInput;
+let errDeleteAccountPassword;
+let deleteAccountModalFeedback;
+let cancelDeleteAccountBtn;
+let confirmDeleteAccountBtn;
+
 let navigateTo = () => {};
 let onSignOut = async () => {};
+let onOpenProject = () => {};
 
 function loadPrefs() {
     try {
@@ -78,10 +89,61 @@ function setUserTab(tab) {
     }
 }
 
+function renderActiveProjectsGuard() {
+    const projects = Array.isArray(state.cachedProjects) ? state.cachedProjects : [];
+    const hasProjects = projects.length > 0;
+
+    deleteAccountProjectBlock?.classList.toggle('hidden', !hasProjects);
+    if (deleteAccountProjectList) {
+        deleteAccountProjectList.innerHTML = hasProjects
+            ? projects.map((proj) => {
+                const name = String(proj.name || proj.general?.name || '');
+                return `<li><a href="#" class="delete-guard-project-link" data-project-name="${escapeHtml(name)}">${escapeHtml(name)}</a></li>`;
+            }).join('')
+            : '';
+    }
+
+    if (confirmDeleteAccountBtn) {
+        confirmDeleteAccountBtn.disabled = hasProjects;
+    }
+    if (deleteAccountPasswordInput) {
+        deleteAccountPasswordInput.disabled = hasProjects;
+    }
+}
+
+function openDeleteAccountModal() {
+    if (errDeleteAccountPassword) errDeleteAccountPassword.textContent = '';
+    if (deleteAccountModalFeedback) {
+        deleteAccountModalFeedback.textContent = '';
+        deleteAccountModalFeedback.classList.add('hidden');
+    }
+    if (deleteAccountPasswordInput) {
+        deleteAccountPasswordInput.value = '';
+    }
+    renderActiveProjectsGuard();
+    deleteAccountModal?.classList.remove('hidden');
+    if (state.cachedProjects.length === 0) {
+        deleteAccountPasswordInput?.focus();
+    }
+}
+
+function closeDeleteAccountModal() {
+    deleteAccountModal?.classList.add('hidden');
+    if (deleteAccountPasswordInput) {
+        deleteAccountPasswordInput.value = '';
+    }
+    if (errDeleteAccountPassword) errDeleteAccountPassword.textContent = '';
+    if (deleteAccountModalFeedback) {
+        deleteAccountModalFeedback.textContent = '';
+        deleteAccountModalFeedback.classList.add('hidden');
+    }
+}
+
 export function openUserSettings(tab = 'profile') {
     syncUserSettingsInfo();
     setUserTab(tab);
     if (deleteAccountFeedback) deleteAccountFeedback.textContent = '';
+    closeDeleteAccountModal();
     navigateTo('userSettings', 'User Settings');
     window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -106,8 +168,18 @@ export function initUserSettingsModule(callbacks = {}) {
     deleteAccountBtn = document.getElementById('deleteAccountBtn');
     deleteAccountFeedback = document.getElementById('deleteAccountFeedback');
 
+    deleteAccountModal = document.getElementById('deleteAccountModal');
+    deleteAccountProjectBlock = document.getElementById('deleteAccountProjectBlock');
+    deleteAccountProjectList = document.getElementById('deleteAccountProjectList');
+    deleteAccountPasswordInput = document.getElementById('deleteAccountPasswordInput');
+    errDeleteAccountPassword = document.getElementById('err-deleteAccountPassword');
+    deleteAccountModalFeedback = document.getElementById('deleteAccountModalFeedback');
+    cancelDeleteAccountBtn = document.getElementById('cancelDeleteAccountBtn');
+    confirmDeleteAccountBtn = document.getElementById('confirmDeleteAccountBtn');
+
     navigateTo = callbacks.navigateTo || (() => {});
     onSignOut = callbacks.onSignOut || (async () => {});
+    onOpenProject = callbacks.onOpenProject || (() => {});
 
     applySavedPreferences();
 
@@ -138,40 +210,78 @@ export function initUserSettingsModule(callbacks = {}) {
 
     securitySignOutBtn?.addEventListener('click', onSignOut);
 
-    deleteAccountBtn?.addEventListener('click', async () => {
-        const email = state.currentUser?.email || '';
-        const typed = window.prompt(
-            `This will permanently delete your account and all deployed services.\nType "${email}" to confirm:`
-        );
-        if (typed === null) return;
-        if (typed.trim().toLowerCase() !== email.toLowerCase()) {
-            deleteAccountFeedback.textContent = 'Confirmation email did not match.';
+    deleteAccountBtn?.addEventListener('click', openDeleteAccountModal);
+    cancelDeleteAccountBtn?.addEventListener('click', closeDeleteAccountModal);
+
+    deleteAccountPasswordInput?.addEventListener('input', () => {
+        if (errDeleteAccountPassword) errDeleteAccountPassword.textContent = '';
+        if (deleteAccountModalFeedback) {
+            deleteAccountModalFeedback.textContent = '';
+            deleteAccountModalFeedback.classList.add('hidden');
+        }
+    });
+
+    deleteAccountProjectList?.addEventListener('click', (e) => {
+        const link = e.target.closest('.delete-guard-project-link[data-project-name]');
+        if (!link) return;
+        e.preventDefault();
+        const projectName = link.dataset.projectName;
+        closeDeleteAccountModal();
+        if (projectName) onOpenProject(projectName);
+    });
+
+    confirmDeleteAccountBtn?.addEventListener('click', async () => {
+        if (Array.isArray(state.cachedProjects) && state.cachedProjects.length > 0) {
+            renderActiveProjectsGuard();
             return;
         }
 
-        deleteAccountBtn.disabled = true;
-        deleteAccountFeedback.textContent = 'Deleting account...';
+        const password = deleteAccountPasswordInput?.value || '';
+        if (!password) {
+            if (errDeleteAccountPassword) {
+                errDeleteAccountPassword.textContent = 'Enter your current password to confirm.';
+            }
+            return;
+        }
+
+        confirmDeleteAccountBtn.disabled = true;
+        if (deleteAccountModalFeedback) {
+            deleteAccountModalFeedback.textContent = 'Deleting account...';
+            deleteAccountModalFeedback.classList.remove('hidden');
+        }
 
         try {
             const res = await fetch('/api/auth/account', {
                 method: 'DELETE',
-                credentials: 'same-origin'
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ password })
             });
-            if (handleUnauthorized(res)) return;
-            if (res.status === 404) {
-                deleteAccountFeedback.textContent = 'Account deletion endpoint (DELETE /api/auth/account) is scheduled for Phase 2.';
+            if (handleUnauthorized(res)) {
+                closeDeleteAccountModal();
                 return;
             }
             const data = await parseJsonSafe(res);
             if (!res.ok) {
-                deleteAccountFeedback.textContent = data.error || `Failed to delete account (HTTP ${res.status}).`;
+                const msg = data.error || `Failed to delete account (HTTP ${res.status}).`;
+                if (deleteAccountModalFeedback) {
+                    deleteAccountModalFeedback.textContent = msg;
+                    deleteAccountModalFeedback.classList.remove('hidden');
+                }
+                if (deleteAccountFeedback) deleteAccountFeedback.textContent = msg;
                 return;
             }
+            closeDeleteAccountModal();
             await onSignOut();
         } catch (err) {
-            deleteAccountFeedback.textContent = `Network error: ${err.message}`;
+            const msg = `Network error: ${err.message}`;
+            if (deleteAccountModalFeedback) {
+                deleteAccountModalFeedback.textContent = msg;
+                deleteAccountModalFeedback.classList.remove('hidden');
+            }
+            if (deleteAccountFeedback) deleteAccountFeedback.textContent = msg;
         } finally {
-            deleteAccountBtn.disabled = false;
+            confirmDeleteAccountBtn.disabled = Array.isArray(state.cachedProjects) && state.cachedProjects.length > 0;
         }
     });
 }

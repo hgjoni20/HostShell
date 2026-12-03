@@ -5,7 +5,6 @@ import { parseJsonSafe } from './api.js';
 let engineStatusPill;
 let userAccountBar;
 let userEmailLabel;
-let logoutBtn;
 let bottomBuildConsole;
 
 let authTabs;
@@ -150,7 +149,7 @@ export function showAuthGate(message = '') {
     userEmailLabel.textContent = '';
     userAccountBar.classList.add('hidden');
     engineStatusPill.classList.add('hidden');
-    bottomBuildConsole.classList.add('hidden');
+    bottomBuildConsole?.classList.add('hidden');
     otpBox.classList.add('hidden');
     authTabs.classList.remove('hidden');
     authForm.classList.remove('hidden');
@@ -165,11 +164,9 @@ export function showAuthGate(message = '') {
 }
 
 export async function performLogout() {
-    if (logoutBtn) logoutBtn.disabled = true;
     try {
         await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
     } finally {
-        if (logoutBtn) logoutBtn.disabled = false;
         showAuthGate();
     }
 }
@@ -213,7 +210,6 @@ export function initAuthModule(callbacks = {}) {
     engineStatusPill = document.getElementById('engineStatusPill');
     userAccountBar = document.getElementById('userAccountBar');
     userEmailLabel = document.getElementById('userEmailLabel');
-    logoutBtn = document.getElementById('logoutBtn');
     bottomBuildConsole = document.getElementById('bottomBuildConsole');
 
     authTabs = document.getElementById('authTabs');
@@ -433,5 +429,4 @@ export function initAuthModule(callbacks = {}) {
     });
 
     backToLoginBtn.addEventListener('click', closeOtpStepToLogin);
-    logoutBtn.addEventListener('click', performLogout);
 }

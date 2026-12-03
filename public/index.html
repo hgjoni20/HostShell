@@ -18,12 +18,15 @@
                 <h1 id="headerTitle">Deployment Workspace</h1>
             </div>
             <div class="header-meta">
-                <div id="userAccountBar" class="user-account-bar hidden">
-                    <button type="button" id="openUserSettingsBtn" class="user-email-btn" title="Open User Settings">
+                <div id="userAccountBar" class="user-account-bar hidden" style="position:relative;">
+                    <button type="button" id="openUserSettingsBtn" class="user-email-btn" title="Account Menu" aria-expanded="false" aria-haspopup="menu">
                         <span id="userEmailLabel" class="user-email-badge"></span>
                     </button>
-                    <button type="button" id="logoutBtn" class="btn-secondary">Sign Out</button>
-                </div>
+                    <div id="userAccountDropdown" class="account-dropdown hidden" role="menu">
+                        <button type="button" id="dropdownSettingsBtn" class="dropdown-item" role="menuitem">Settings</button>
+                        <button type="button" id="dropdownNewProjectBtn" class="dropdown-item" role="menuitem">New Project</button>
+                        <button type="button" id="dropdownSignOutBtn" class="dropdown-item dropdown-item-danger" role="menuitem">Sign Out</button>
+                    </div>
                 <span class="status-pill hidden" id="engineStatusPill">
                     <span class="dot"></span>
                     <span id="engineStatusText">Checking Engine...</span>
@@ -926,7 +929,7 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <label>Delete Account</label>
-                            <p>Permanently delete your account and all associated containers, routes, and databases.</p>
+                            <p>Permanently delete your account after removing all projects, confirming with your password.</p>
                         </div>
                         <div class="setting-control">
                             <button type="button" id="deleteAccountBtn" class="btn-danger">Delete User Account</button>
@@ -935,6 +938,44 @@
                     </div>
                 </section>
             </div>
+        </div>
+
+        <!-- Custom Account Deletion Confirmation Modal (Password only, zero active projects required) -->
+        <div id="deleteAccountModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="deleteAccountModalTitle">
+            <section class="panel panel-danger" style="max-width:520px; width:100%; margin:4rem auto;">
+                <div class="panel-header">
+                    <h2 id="deleteAccountModalTitle">Confirm Account Deletion</h2>
+                    <p class="panel-subtitle">This action is permanent and cannot be undone</p>
+                </div>
+
+                <div class="setting-row single-col">
+                    <p class="muted" style="margin-bottom:0.5rem;">Deleting your account permanently removes:</p>
+                    <ul style="margin:0 0 0.75rem 1.2rem; line-height:1.5;">
+                        <li>Your account profile and credentials</li>
+                        <li>All active sessions across devices</li>
+                        <li>Stored environment variables, secrets, and database drafts</li>
+                        <li>Remaining platform metadata tied to your user ID</li>
+                    </ul>
+
+                    <div id="deleteAccountProjectBlock" class="feedback-banner err hidden" style="margin-bottom:0.75rem;">
+                        <p style="margin:0 0 0.4rem 0;">You still have active projects. Delete all projects first before deleting your account:</p>
+                        <ul id="deleteAccountProjectList" style="margin:0; padding-left:1.2rem;"></ul>
+                    </div>
+
+                    <div class="auth-field">
+                        <label for="deleteAccountPasswordInput">Current Account Password</label>
+                        <input type="password" id="deleteAccountPasswordInput" placeholder="Enter your password" autocomplete="current-password" maxlength="128">
+                        <span class="auth-field-error" id="err-deleteAccountPassword"></span>
+                    </div>
+
+                    <div id="deleteAccountModalFeedback" class="feedback-banner err hidden"></div>
+
+                    <div class="form-actions-bar" style="justify-content:flex-end; gap:0.6rem; margin-top:0.75rem;">
+                        <button type="button" id="cancelDeleteAccountBtn" class="btn-secondary">Cancel</button>
+                        <button type="button" id="confirmDeleteAccountBtn" class="btn-danger">Permanently Delete Account</button>
+                    </div>
+                </div>
+            </section>
         </div>
     </div>
 
