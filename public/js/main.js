@@ -22,7 +22,34 @@ document.addEventListener('DOMContentLoaded', () => {
         userSettings: document.getElementById('userSettingsView')
     };
 
+    const openUserSettingsBtn = document.getElementById('openUserSettingsBtn');
+    const userAccountDropdown = document.getElementById('userAccountDropdown');
+    const dropdownSettingsBtn = document.getElementById('dropdownSettingsBtn');
+    const dropdownNewProjectBtn = document.getElementById('dropdownNewProjectBtn');
+    const dropdownSignOutBtn = document.getElementById('dropdownSignOutBtn');
+
+    function closeAccountDropdown() {
+        userAccountDropdown?.classList.add('hidden');
+        openUserSettingsBtn?.setAttribute('aria-expanded', 'false');
+    }
+
+    function toggleAccountDropdown(e) {
+        e.stopPropagation();
+        if (!userAccountDropdown || !openUserSettingsBtn) return;
+        const willOpen = userAccountDropdown.classList.contains('hidden');
+        userAccountDropdown.classList.toggle('hidden', !willOpen);
+        openUserSettingsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    }
+
+    function goToNewProject() {
+        closeAccountDropdown();
+        hideFeedback();
+        navigateTo('newProject', 'New Project');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
     function navigateTo(viewName, titleText) {
+        closeAccountDropdown();
         state.activeView = viewName;
         Object.entries(views).forEach(([key, el]) => {
             if (el) el.classList.toggle('hidden', key !== viewName);
@@ -54,7 +81,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     initUserSettingsModule({
         navigateTo,
-        onSignOut: performLogout
+        onSignOut: performLogout,
+        onOpenProject: openProjectDetail
     });
 
     initAuthModule({
@@ -72,6 +100,7 @@ document.addEventListener('DOMContentLoaded', () => {
             await fetchProjects();
         },
         onLeaveWorkspace: () => {
+            closeAccountDropdown();
             clearProjectsGrid();
             clearAllLogTerminals();
             hideFeedback();
@@ -87,19 +116,37 @@ document.addEventListener('DOMContentLoaded', () => {
         navigateTo('dashboard', 'Deployment Workspace');
     });
 
-    document.getElementById('openNewProjectBtn')?.addEventListener('click', () => {
-        hideFeedback();
-        navigateTo('newProject', 'New Project');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    });
+    document.getElementById('openNewProjectBtn')?.addEventListener('click', goToNewProject);
 
     document.getElementById('backFromNewProjectBtn')?.addEventListener('click', () => {
         navigateTo('dashboard', 'Deployment Workspace');
         window.scrollTo({ top: 0, behavior: 'smooth' });
     });
 
-    document.getElementById('openUserSettingsBtn')?.addEventListener('click', () => {
+    openUserSettingsBtn?.addEventListener('click', toggleAccountDropdown);
+
+    dropdownSettingsBtn?.addEventListener('click', () => {
+        closeAccountDropdown();
         openUserSettings('profile');
+    });
+
+    dropdownNewProjectBtn?.addEventListener('click', goToNewProject);
+
+    dropdownSignOutBtn?.addEventListener('click', async () => {
+        closeAccountDropdown();
+        await performLogout();
+    });
+
+    document.addEventListener('click', (e) => {
+        if (!userAccountDropdown || userAccountDropdown.classList.contains('hidden')) return;
+        if (e.target.closest('#userAccountBar')) return;
+        closeAccountDropdown();
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            closeAccountDropdown();
+        }
     });
 
     document.getElementById('dashUserSettingsBtn')?.addEventListener('click', () => {
