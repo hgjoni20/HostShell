@@ -539,6 +539,41 @@ function updateProjectMaintenance(name, userId, enabled, configJson) {
     `).run(enabled ? 1 : 0, configJson, new Date().toISOString(), name, userId);
 }
 
+const renameProjectAtomic = db.transaction((oldName, newName, userId, { url, configJson, dbStoragePath }) => {
+    const existing = db.prepare('SELECT id FROM projects WHERE name = ? AND user_id = ?').get(oldName, userId);
+    if (!existing) {
+        const err = new Error(`Service "${oldName}" not found.`);
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const conflict = db.prepare('SELECT id FROM projects WHERE name = ?').get(newName);
+    if (conflict) {
+        const err = new Error(`Project identifier "${newName}" is already in use.`);
+        err.statusCode = 409;
+        throw err;
+    }
+
+    const now = new Date().toISOString();
+    db.prepare(`
+        UPDATE projects
+        SET name = ?,
+            url = ?,
+            config_json = ?,
+            db_storage_path = COALESCE(?, db_storage_path),
+            updated_at = ?
+        WHERE name = ? AND user_id = ?
+    `).run(newName, url, configJson, dbStoragePath, now, oldName, userId);
+
+    db.prepare(`
+        UPDATE db_drafts
+        SET service_name = ?
+        WHERE service_name = ? AND user_id = ?
+    `).run(newName, oldName, userId);
+
+    return { updatedAt: now };
+});
+
 function deleteProjectByNameForUser(name, userId) {
     db.prepare('DELETE FROM projects WHERE name = ? AND user_id = ?').run(name, userId);
 }
@@ -576,6 +611,7 @@ module.exports = {
     updateProjectStatus,
     updateProjectSettings,
     updateProjectMaintenance,
+    renameProjectAtomic,
     deleteProjectByNameForUser,
     vacuumInto
 };

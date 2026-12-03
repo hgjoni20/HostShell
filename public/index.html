@@ -567,6 +567,20 @@
                             <label>Maintenance Mode (HTTP 503)</label>
                             <p>Pause incoming traffic with a clean 503 Maintenance page without deleting your container.</p>
                         </div>
+                        <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="editProjectNameInput">Project Name</label>
+                            <p>Unique lowercase identifier used for preview URLs, subdomain routing, and container naming (2–50 chars).</p>
+                        </div>
+                        <div class="setting-control">
+                            <div class="danger-confirm-row">
+                                <input type="text" id="editProjectNameInput" placeholder="e.g. my-service" maxlength="50" autocomplete="off">
+                                <button type="button" id="saveProjectNameBtn" class="btn-primary btn-compact" disabled>Rename</button>
+                            </div>
+                            <span class="hint" id="editProjectNameStatus"></span>
+                            <span class="field-error" id="err-editProjectName"></span>
+                        </div>
+                    </div>
                         <div class="setting-control toggle-wrapper">
                             <label class="switch">
                                 <input type="checkbox" id="detailMaintenanceToggle">

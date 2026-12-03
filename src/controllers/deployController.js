@@ -6,11 +6,13 @@ const {
     checkDockerHealth,
     inspectContainerState,
     restartContainer,
+    renameContainer,
     removeContainer,
     getContainerLogs
 } = require('../services/dockerService');
 const {
     applyCaddyRoute,
+    renameCaddyRoute,
     removeCaddyRoute,
     resolveSafeStaticDir
 } = require('../services/caddyService');
@@ -22,15 +24,18 @@ const {
     prepareDeploymentAtomic,
     updateProjectDatabaseInfo,
     getProjectsByUser,
+    getProjectByName,
     getProjectByNameForUser,
     updateProjectStatus,
     updateProjectMaintenance,
     updateProjectSettings,
+    renameProjectAtomic,
     deleteProjectByNameForUser
 } = require('../services/dbService');
 const {
     SQLITE_CONTAINER_DIR,
     DRAFT_ID_REGEX,
+    resolveSafeSqliteServiceDir,
     generateDraftCredentials,
     stageDatabaseSeedFile,
     provisionDatabaseFromDraft,
@@ -45,6 +50,15 @@ const {
 } = require('../services/deployPipelineService');
 const { proxyToService } = require('../services/proxyService');
 
+const SERVICE_SLUG_REGEX = /^[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?$/;
+
+async function renameDirIfExists(oldDir, newDir) {
+    if (!oldDir || !newDir || oldDir === newDir) return;
+    if (fs.existsSync(oldDir) && !fs.existsSync(newDir)) {
+        await fs.promises.rename(oldDir, newDir);
+    }
+}
+
 async function systemStatus(req, res) {
     const docker = await checkDockerHealth();
     res.json({
@@ -56,6 +70,28 @@ async function systemStatus(req, res) {
 async function listServices(req, res, next) {
     try {
         res.json({ success: true, services: getProjectsByUser(req.user.id) });
+    } catch (err) {
+        next(err);
+    }
+}
+
+async function checkServiceNameAvailability(req, res, next) {
+    try {
+        const candidate = String(req.query?.name || '').trim().toLowerCase();
+        if (!SERVICE_SLUG_REGEX.test(candidate)) {
+            return res.json({
+                success: true,
+                available: false,
+                reason: 'Use 2–50 lowercase letters, digits, or hyphens.'
+            });
+        }
+
+        const existing = getProjectByName(candidate);
+        res.json({
+            success: true,
+            available: !existing,
+            reason: existing ? `Project name "${candidate}" is already taken.` : null
+        });
     } catch (err) {
         next(err);
     }
@@ -622,6 +658,117 @@ async function updateServiceSettings(req, res, next) {
     }
 }
 
+async function renameService(req, res, next) {
+    const oldName = req.params.name;
+    const newName = String(req.body?.newName || '').trim().toLowerCase();
+
+    if (!SERVICE_SLUG_REGEX.test(newName)) {
+        return res.status(400).json({
+            success: false,
+            error: 'Invalid project name. Use 2–50 lowercase letters, digits, and hyphens.'
+        });
+    }
+
+    if (oldName === newName) {
+        return res.status(400).json({
+            success: false,
+            error: 'New project name must be different from the current name.'
+        });
+    }
+
+    if (activeDeploys.has(oldName) || activeDeploys.has(newName)) {
+        return res.status(409).json({
+            success: false,
+            error: `Cannot rename "${oldName}" while a deployment is in progress.`
+        });
+    }
+
+    activeDeploys.add(oldName);
+    activeDeploys.add(newName);
+
+    try {
+        const project = getProjectByNameForUser(oldName, req.user.id);
+        if (!project) {
+            return res.status(404).json({ success: false, error: `Service "${oldName}" not found.` });
+        }
+
+        if (getProjectByName(newName)) {
+            return res.status(409).json({
+                success: false,
+                error: `Project name "${newName}" is already in use.`
+            });
+        }
+
+        let config = {};
+        try {
+            config = JSON.parse(project.config_json || '{}');
+        } catch (_) {}
+
+        const computePlan = project.compute_plan || config.general?.computePlan || 'standard';
+        const isStatic = computePlan === 'static';
+
+        config.general = {
+            ...(config.general || {}),
+            name: newName,
+            computePlan
+        };
+
+        let nextDbStoragePath = null;
+        if (!isStatic && project.db_engine === 'sqlite' && project.db_storage_path) {
+            const oldSqliteDir = resolveSafeSqliteServiceDir(oldName);
+            const newSqliteDir = resolveSafeSqliteServiceDir(newName);
+            await renameDirIfExists(oldSqliteDir, newSqliteDir);
+
+            const dbFileName = path.basename(project.db_storage_path);
+            nextDbStoragePath = path.join(newSqliteDir, dbFileName);
+            config.database = {
+                ...(config.database || {}),
+                engine: 'sqlite',
+                mountHostDir: newSqliteDir,
+                mountContainerDir: SQLITE_CONTAINER_DIR,
+                containerFilePath: `${SQLITE_CONTAINER_DIR}/${dbFileName}`
+            };
+        }
+
+        const nextUrl = buildPrimaryServiceUrl(newName, config.networking || {}, computePlan);
+
+        const { updatedAt } = renameProjectAtomic(oldName, newName, req.user.id, {
+            url: nextUrl,
+            configJson: JSON.stringify(config),
+            dbStoragePath: nextDbStoragePath
+        });
+
+        await renameDirIfExists(resolveSafeBuildDir(oldName), resolveSafeBuildDir(newName));
+        await renameDirIfExists(resolveSafeStaticDir(oldName), resolveSafeStaticDir(newName));
+        clearStaticPreviewCache(oldName);
+        clearStaticPreviewCache(newName);
+
+        if (!isStatic) {
+            await renameContainer(oldName, newName).catch(() => {});
+        }
+
+        const caddyResult = await renameCaddyRoute(oldName, config, project.host_port);
+
+        res.json({
+            success: true,
+            oldName,
+            newName,
+            url: nextUrl,
+            previewUrl: `/preview/${newName}/`,
+            caddyApplied: Boolean(caddyResult?.applied),
+            updatedAt,
+            message: project.db_engine === 'sqlite'
+                ? `Renamed to "${newName}". Run Manual Deploy to re-attach the renamed SQLite volume.`
+                : `Project renamed from "${oldName}" to "${newName}".`
+        });
+    } catch (err) {
+        next(err);
+    } finally {
+        activeDeploys.delete(oldName);
+        activeDeploys.delete(newName);
+    }
+}
+
 async function deleteService(req, res, next) {
     const { name } = req.params;
     try {
@@ -738,6 +885,7 @@ async function checkContainersEndpoint(req, res, next) {
 module.exports = {
     systemStatus,
     listServices,
+    checkServiceNameAvailability,
     previewDatabaseUrl,
     uploadDatabaseSeed,
     createOrDeployService,
@@ -745,6 +893,7 @@ module.exports = {
     redeployService,
     setMaintenanceMode,
     updateServiceSettings,
+    renameService,
     deleteService,
     fetchBuildLogs,
     fetchLogs,

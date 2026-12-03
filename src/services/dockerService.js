@@ -3,6 +3,7 @@ const {
     buildAndRunContainer,
     inspectContainerState,
     restartContainer,
+    renameContainer,
     removeContainer
 } = require('./docker/container');
 const { getContainerLogs } = require('./docker/logs');
@@ -18,6 +19,7 @@ module.exports = {
     buildAndRunContainer,
     inspectContainerState,
     restartContainer,
+    renameContainer,
     removeContainer,
     getContainerLogs,
     pruneDockerArtifacts,

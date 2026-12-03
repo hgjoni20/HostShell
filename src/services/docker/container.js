@@ -122,6 +122,21 @@ async function restartContainer(serviceName) {
     await container.restart();
 }
 
+async function renameContainer(oldServiceName, newServiceName) {
+    const oldName = normalizeServiceName(oldServiceName);
+    const newName = normalizeServiceName(newServiceName);
+    if (!oldName || !newName || oldName === newName) return;
+
+    try {
+        const container = docker.getContainer(oldName);
+        await container.rename({ name: newName });
+    } catch (err) {
+        if (err.statusCode !== 404) {
+            throw err;
+        }
+    }
+}
+
 async function removeContainer(serviceName) {
     const container = docker.getContainer(normalizeServiceName(serviceName));
     await container.stop().catch(() => {});
@@ -133,5 +148,6 @@ module.exports = {
     buildAndRunContainer,
     inspectContainerState,
     restartContainer,
+    renameContainer,
     removeContainer
 };
