@@ -5,8 +5,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test tests/*.test.js",
-    "test": "node --test --test-reporter=./tests/reporter.js tests/*.test.js"
+    "test": "node --test --test-reporter=./tests/reporter.js tests/*.test.js",
+    "test:raw": "node --test tests/*.test.js"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
