@@ -1,0 +1,37 @@
+name: HostShell CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  test:
+    name: Run Test Suite (Node 22)
+    runs-on: ubuntu-latest
+
+    env:
+      NODE_ENV: test
+      ENABLE_CADDY: 'false'
+      CADDY_IN_DOCKER: 'false'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Check production dependency vulnerabilities
+        run: npm audit --omit=dev --audit-level=high
+        continue-on-error: true
