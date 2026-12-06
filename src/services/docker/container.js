@@ -1,5 +1,11 @@
 const { normalizeServiceName } = require('../caddyService');
-const { docker, COMPUTE_PLANS, resolveDockerNetwork } = require('./client');
+const {
+    docker,
+    COMPUTE_PLANS,
+    buildIsolatedNetworkName,
+    ensureIsolatedNetwork,
+    resolveDockerNetwork
+} = require('./client');
 const { generateDockerfile, runDockerBuild } = require('./builder');
 const { PRUNE_ON_DEPLOY, pruneDockerArtifacts, removeServiceImage } = require('./cleanup');
 
@@ -17,7 +23,7 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
     const dockerfilePath = generateDockerfile(buildDir, config, onStep);
 
     onStep('BUILD', 'Building container image...');
-    await runDockerBuild(imageTag, buildDir, onRaw);
+    await runDockerBuild(imageTag, buildDir, onRaw, general.computePlan);
     onStep('BUILD', 'Container image built successfully.');
 
     onStep('DEPLOY', `Starting container on internal port ${networking.internalPort}...`);
@@ -46,11 +52,23 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
     const envArray = Object.entries(mergedEnv).map(([k, v]) => `${k}=${v}`);
     const internalPortStr = `${networking.internalPort}/tcp`;
 
-    let dockerNetwork = await resolveDockerNetwork(onRaw);
     const needsManagedDbNetwork = database?.engine === 'postgres' || database?.engine === 'mysql';
-    if (!dockerNetwork && needsManagedDbNetwork) {
-        dockerNetwork = (process.env.DOCKER_NETWORK && process.env.DOCKER_NETWORK.trim()) || 'paas-net';
-        onRaw(`Managed database (${database.engine}) requires Docker network; attaching to "${dockerNetwork}".`);
+    let dockerNetwork = null;
+
+    if (needsManagedDbNetwork) {
+        dockerNetwork = await resolveDockerNetwork(onRaw);
+        if (!dockerNetwork) {
+            dockerNetwork = (process.env.DOCKER_NETWORK && process.env.DOCKER_NETWORK.trim()) || 'paas-net';
+            onRaw(`Managed database (${database.engine}) requires Docker network; attaching to "${dockerNetwork}".`);
+        }
+    } else {
+        const isolatedName = buildIsolatedNetworkName({
+            serviceName: containerName,
+            userId: config.userId
+        });
+        dockerNetwork = isolatedName
+            ? await ensureIsolatedNetwork(isolatedName, onRaw)
+            : await resolveDockerNetwork(onRaw);
     }
 
     const hostConfig = {

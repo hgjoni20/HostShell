@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const Docker = require('dockerode');
 const {
     CADDY_IN_DOCKER,
@@ -11,6 +12,47 @@ const COMPUTE_PLANS = {
     standard: { memoryBytes: 512 * 1024 * 1024, nanoCpus: 1000000000 },
     pro: { memoryBytes: 1024 * 1024 * 1024, nanoCpus: 2000000000 }
 };
+
+function sanitizeDockerNetworkName(raw) {
+    const cleaned = String(raw || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+    return cleaned.slice(0, 60) || 'minipaas-iso';
+}
+
+function buildIsolatedNetworkName({ serviceName, userId }) {
+    const mode = String(process.env.DOCKER_NETWORK_ISOLATION || 'per-service').trim().toLowerCase();
+    if (mode === 'off' || mode === 'shared') {
+        return null;
+    }
+    if (mode === 'per-user' && userId !== undefined && userId !== null) {
+        const hash = crypto.createHash('sha256').update(String(userId)).digest('hex').slice(0, 10);
+        return sanitizeDockerNetworkName(`hs-u-${hash}`);
+    }
+    const slug = sanitizeDockerNetworkName(serviceName || 'svc');
+    return sanitizeDockerNetworkName(`hs-s-${slug}`);
+}
+
+async function ensureIsolatedNetwork(networkName, onRaw = () => {}) {
+    if (!networkName) return null;
+
+    const existing = await docker.listNetworks({ filters: { name: [networkName] } });
+    if (Array.isArray(existing) && existing.some((n) => n.Name === networkName)) {
+        return networkName;
+    }
+
+    await docker.createNetwork({
+        Name: networkName,
+        Driver: 'bridge',
+        Labels: {
+            'minipaas.managed': 'true',
+            'minipaas.isolated': 'true'
+        }
+    });
+    onRaw(`Created isolated Docker network: ${networkName}`);
+    return networkName;
+}
 
 async function checkDockerHealth() {
     try {
@@ -51,6 +93,8 @@ async function resolveDockerNetwork(onRaw = () => {}) {
 module.exports = {
     docker,
     COMPUTE_PLANS,
+    buildIsolatedNetworkName,
+    ensureIsolatedNetwork,
     checkDockerHealth,
     resolveDockerNetwork
 };
