@@ -26,6 +26,7 @@ const {
     getProjectsByUser,
     getProjectByName,
     getProjectByNameForUser,
+    findProjectByCustomDomain,
     updateProjectStatus,
     updateProjectMaintenance,
     updateProjectSettings,
@@ -198,6 +199,17 @@ async function createOrDeployService(req, res, next) {
             success: false,
             error: `A deployment is already in progress for "${serviceName}".`
         });
+    }
+
+    const customDomain = String(config.networking?.customDomain || '').trim().toLowerCase();
+    if (customDomain) {
+        const domainOwner = findProjectByCustomDomain(customDomain, serviceName);
+        if (domainOwner) {
+            return res.status(409).json({
+                success: false,
+                error: `Custom domain "${customDomain}" is already in use by another project.`
+            });
+        }
     }
 
     if (draftId && computePlan === 'static') {
@@ -606,6 +618,17 @@ async function updateServiceSettings(req, res, next) {
             }
         }
 
+        const nextCustomDomain = String(nextConfig.networking.customDomain || '').trim().toLowerCase();
+        if (nextCustomDomain) {
+            const domainOwner = findProjectByCustomDomain(nextCustomDomain, name);
+            if (domainOwner) {
+                return res.status(409).json({
+                    success: false,
+                    error: `Custom domain "${nextCustomDomain}" is already in use by another project.`
+                });
+            }
+        }
+
         if (environment) {
             const mergedEnv = {};
             for (const [k, rawVal] of Object.entries(environment)) {
@@ -619,7 +642,6 @@ async function updateServiceSettings(req, res, next) {
         }
 
         const nextUrl = buildPrimaryServiceUrl(name, nextConfig.networking, computePlan);
-        const nextCustomDomain = String(nextConfig.networking.customDomain || '').trim().toLowerCase();
         let caddyApplied = false;
 
         // If customDomain changed, sync Caddy immediately without breaking the current container's live port
