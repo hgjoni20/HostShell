@@ -3,6 +3,34 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const DOCKER_BUILD_TIMEOUT_MS = Number(process.env.DOCKER_BUILD_TIMEOUT_MS || 5 * 60 * 1000);
+const MAX_CONFIG_FILE_BYTES = 64 * 1024; // 64 KB
+
+const BUILD_PLAN_LIMITS = {
+    micro: { memory: '256m', cpus: '0.5' },
+    standard: { memory: '512m', cpus: '1' },
+    pro: { memory: '1024m', cpus: '2' }
+};
+
+function getBuildResourceLimits(computePlan) {
+    const planKey = String(computePlan || 'standard').trim().toLowerCase();
+    const defaults = BUILD_PLAN_LIMITS[planKey] || BUILD_PLAN_LIMITS.standard;
+    return {
+        memory: process.env.DOCKER_BUILD_MEMORY || defaults.memory,
+        cpus: process.env.DOCKER_BUILD_CPUS || defaults.cpus
+    };
+}
+
+function readSafeTextFile(filePath, maxBytes = MAX_CONFIG_FILE_BYTES) {
+    try {
+        const stat = fs.lstatSync(filePath);
+        if (!stat.isFile() || stat.size > maxBytes) {
+            return null;
+        }
+        return fs.readFileSync(filePath, 'utf8');
+    } catch (_) {
+        return null;
+    }
+}
 
 function resolveNodeVersion(buildDir, config) {
     const explicitVersion =
@@ -22,8 +50,9 @@ function resolveNodeVersion(buildDir, config) {
     for (const dir of candidateDirs) {
         for (const fileName of ['.nvmrc', '.node-version']) {
             const filePath = path.join(dir, fileName);
-            if (fs.existsSync(filePath)) {
-                const raw = fs.readFileSync(filePath, 'utf8').trim().replace(/^v/i, '');
+            const content = readSafeTextFile(filePath);
+            if (content !== null) {
+                const raw = content.trim().replace(/^v/i, '');
                 if (raw) return raw;
             }
         }
@@ -31,9 +60,10 @@ function resolveNodeVersion(buildDir, config) {
 
     for (const dir of candidateDirs) {
         const pkgPath = path.join(dir, 'package.json');
-        if (fs.existsSync(pkgPath)) {
+        const content = readSafeTextFile(pkgPath);
+        if (content !== null) {
             try {
-                const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+                const pkg = JSON.parse(content);
                 const engineSpec = pkg?.engines?.node;
                 if (typeof engineSpec === 'string') {
                     const match = engineSpec.match(/\d+(?:\.\d+){0,2}/);
@@ -93,9 +123,11 @@ function generateDockerfile(buildDir, config, onStep = () => {}) {
 
     const content = `FROM node:${baseImageTag}
 WORKDIR /app
-COPY . .
-WORKDIR ${workDir}
 ${buildDeps}
+COPY --chown=node:node . .
+RUN chown node:node /app
+WORKDIR ${workDir}
+USER node
 ${buildStep}
 ${preDeploy}
 ENV PORT=${Number(networking.internalPort)}
@@ -107,9 +139,16 @@ CMD ["sh", "-c", ${JSON.stringify(startCommand)}]
     return dockerfilePath;
 }
 
-function runDockerBuild(imageTag, buildDir, onRaw = () => {}) {
+function runDockerBuild(imageTag, buildDir, onRaw = () => {}, computePlan = 'standard') {
     return new Promise((resolve, reject) => {
-        const args = ['build', '-t', imageTag, buildDir];
+        const { memory, cpus } = getBuildResourceLimits(computePlan);
+        const args = [
+            'build',
+            '--memory', memory,
+            '--cpus', cpus,
+            '-t', imageTag,
+            buildDir
+        ];
         const child = spawn('docker', args);
 
         const tailLines = [];
@@ -157,6 +196,8 @@ function runDockerBuild(imageTag, buildDir, onRaw = () => {}) {
 }
 
 module.exports = {
+    BUILD_PLAN_LIMITS,
+    getBuildResourceLimits,
     resolveNodeVersion,
     sanitizeNodeTag,
     sanitizeSingleLine,
