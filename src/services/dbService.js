@@ -502,6 +502,24 @@ function getProjectByNameForUser(name, userId) {
     return db.prepare('SELECT * FROM projects WHERE name = ? AND user_id = ?').get(name, userId);
 }
 
+function findProjectByCustomDomain(customDomain, excludeServiceName = null) {
+    const target = String(customDomain || '').trim().toLowerCase();
+    if (!target) return null;
+
+    const rows = db.prepare('SELECT id, name, user_id, config_json FROM projects').all();
+    for (const row of rows) {
+        if (excludeServiceName && row.name === excludeServiceName) continue;
+        try {
+            const cfg = JSON.parse(row.config_json || '{}');
+            const existingDomain = String(cfg.networking?.customDomain || '').trim().toLowerCase();
+            if (existingDomain && existingDomain === target) {
+                return row;
+            }
+        } catch (_) {}
+    }
+    return null;
+}
+
 function updateProjectStatus(name, status, containerId = null) {
     if (containerId) {
         db.prepare('UPDATE projects SET status = ?, container_id = ?, updated_at = ? WHERE name = ?')
@@ -608,6 +626,7 @@ module.exports = {
     getProjectsByUser,
     getProjectByName,
     getProjectByNameForUser,
+    findProjectByCustomDomain,
     updateProjectStatus,
     updateProjectSettings,
     updateProjectMaintenance,

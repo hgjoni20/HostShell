@@ -130,6 +130,28 @@ function validateRepoUrl(rawUrl) {
     return null;
 }
 
+function validateCustomDomain(rawDomain) {
+    const domain = String(rawDomain ?? '').trim().toLowerCase();
+    if (!domain) return { domain: '', error: null };
+
+    if (!CUSTOM_DOMAIN_REGEX.test(domain) || isPrivateOrLocalHostname(domain)) {
+        return {
+            domain,
+            error: 'Custom domain must be a valid public hostname (e.g., app.example.com) without protocol or path.'
+        };
+    }
+
+    const baseDomain = String(process.env.BASE_DOMAIN || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+    if (baseDomain && (domain === baseDomain || domain.endsWith(`.${baseDomain}`))) {
+        return {
+            domain,
+            error: `Custom domain cannot use the reserved platform domain "${baseDomain}" or its subdomains.`
+        };
+    }
+
+    return { domain, error: null };
+}
+
 function validateServiceNameParam(req, res, next) {
     const name = req.params?.name;
     if (typeof name !== 'string' || !SERVICE_NAME_REGEX.test(name)) {
@@ -264,12 +286,9 @@ function validateServicePayload(req, res, next) {
     networking.internalPort = port;
 
     if (networking.customDomain !== undefined && String(networking.customDomain).trim() !== '') {
-        const domain = String(networking.customDomain).trim().toLowerCase();
-        if (!CUSTOM_DOMAIN_REGEX.test(domain)) {
-            return res.status(400).json({
-                success: false,
-                error: 'Custom domain must be a valid hostname (e.g., app.example.com) without protocol or path.'
-            });
+        const { domain, error } = validateCustomDomain(networking.customDomain);
+        if (error) {
+            return res.status(400).json({ success: false, error });
         }
         networking.customDomain = domain;
     } else {
@@ -426,12 +445,9 @@ function validateServicePatchPayload(req, res, next) {
         }
 
         if (networking.customDomain !== undefined) {
-            const domain = String(networking.customDomain ?? '').trim().toLowerCase();
-            if (domain !== '' && !CUSTOM_DOMAIN_REGEX.test(domain)) {
-                return res.status(400).json({
-                    success: false,
-                    error: 'Custom domain must be a valid hostname (e.g., app.example.com) without protocol or path.'
-                });
+            const { domain, error } = validateCustomDomain(networking.customDomain);
+            if (error) {
+                return res.status(400).json({ success: false, error });
             }
             networking.customDomain = domain;
         }
@@ -471,6 +487,7 @@ module.exports = {
     validateServiceNameParam,
     isPrivateOrLocalHostname,
     validateRepoUrl,
+    validateCustomDomain,
     SERVICE_NAME_REGEX,
     CUSTOM_DOMAIN_REGEX
 };
