@@ -133,7 +133,7 @@ function shouldUseSecureCookie(req) {
 function buildSessionCookie(rawToken, req) {
     const parts = [
         `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
-        'Path=/',
+        'Path=/api',
         'HttpOnly',
         'SameSite=Lax',
         `Max-Age=${SESSION_TTL_SECONDS}`
@@ -147,7 +147,7 @@ function buildSessionCookie(rawToken, req) {
 function buildClearSessionCookie(req) {
     const parts = [
         `${SESSION_COOKIE_NAME}=`,
-        'Path=/',
+        'Path=/api',
         'HttpOnly',
         'SameSite=Lax',
         'Max-Age=0'

@@ -7,12 +7,37 @@ const DB_DRAFT_ID_REGEX = /^dbd_[a-f0-9]{24}$/;
 const ALLOWED_PLANS = new Set(['micro', 'standard', 'pro', 'static']);
 const CONTROL_CHARS_REGEX = /[\r\n\0]/;
 
+function isPrivateIpv4(ip) {
+    const match = String(ip || '').match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!match) return false;
+
+    const octets = match.slice(1).map(Number);
+    if (octets.some((n) => n < 0 || n > 255)) return true;
+
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT (RFC 6598)
+    if (a === 169 && b === 254) return true; // Link-local / Cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // RFC 1918
+    if (a === 192 && b === 168) return true; // RFC 1918
+    if (a >= 224) return true; // Multicast & reserved
+
+    return false;
+}
+
 function isPrivateOrLocalHostname(hostname) {
-    const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    const host = String(hostname || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^\[|\]$/g, '')
+        .replace(/%.*$/, ''); // Strip IPv6 zone index
+
     if (!host) return true;
+
     if (
         host === 'localhost' ||
         host === '0.0.0.0' ||
+        host === '::' ||
         host === '::1' ||
         host.endsWith('.localhost') ||
         host.endsWith('.local') ||
@@ -21,19 +46,40 @@ function isPrivateOrLocalHostname(hostname) {
         return true;
     }
 
-    // Block private IPv4 ranges (RFC1918, loopback, link-local)
-    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-    if (ipv4) {
-        const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-        if (a === 0 || a === 10 || a === 127) return true;
-        if (a === 169 && b === 254) return true;
-        if (a === 192 && b === 168) return true;
-        if (a === 172 && b >= 16 && b <= 31) return true;
+    // Block single-label hostnames (e.g. Docker internal service names like "hostshell-postgres")
+    if (!host.includes('.') && !host.includes(':')) {
+        return true;
     }
 
-    // Block private/link-local IPv6
+    // Block private IPv4 ranges
+    if (isPrivateIpv4(host)) {
+        return true;
+    }
+
+    // Block private, link-local, loopback, and IPv4-mapped IPv6 addresses
     if (host.includes(':')) {
-        if (/^(fc|fd|fe8|fe9|fea|feb|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.)/i.test(host)) {
+        // IPv4-mapped IPv6 in dotted-quad form (e.g., ::ffff:172.16.0.1 or 0:0:0:0:0:ffff:169.254.169.254)
+        const mappedDotted = host.match(/^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d{1,3}(?:\.\d{1,3}){3})$/i);
+        if (mappedDotted) {
+            return isPrivateIpv4(mappedDotted[1]);
+        }
+
+        // IPv4-mapped IPv6 in hex form (e.g., ::ffff:7f00:1, ::ffff:ac10:0001, ::ffff:a9fe:a9fe)
+        const mappedHex = host.match(/^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+        if (mappedHex) {
+            const hi = parseInt(mappedHex[1], 16);
+            const lo = parseInt(mappedHex[2], 16);
+            const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+            return isPrivateIpv4(ipv4);
+        }
+
+        // Loopback / unspecified expanded forms (0:0:0:0:0:0:0:0, 0:0:0:0:0:0:0:1)
+        if (/^(?:0{1,4}:){7}0{0,3}[01]$/.test(host)) {
+            return true;
+        }
+
+        // Unique Local (fc00::/7), Link-Local (fe80::/10), Multicast (ff00::/8)
+        if (/^(fc|fd|fe[89ab]|ff)/i.test(host)) {
             return true;
         }
     }
@@ -423,6 +469,8 @@ module.exports = {
     validateServicePayload,
     validateServicePatchPayload,
     validateServiceNameParam,
+    isPrivateOrLocalHostname,
+    validateRepoUrl,
     SERVICE_NAME_REGEX,
     CUSTOM_DOMAIN_REGEX
 };

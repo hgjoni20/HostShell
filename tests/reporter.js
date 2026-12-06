@@ -59,11 +59,12 @@ module.exports = async function* hostShellReporter(source) {
 
     if (failures.length > 0) {
         yield `\n${C.bold}${C.red}FAILURES:${C.reset}\n`;
-        failures.forEach((f, idx) => {
+        for (let idx = 0; idx < failures.length; idx++) {
+            const f = failures[idx];
             yield `  ${C.red}${idx + 1}. ${f.name}${C.reset}\n`;
             yield `     ${C.dim}Where:${C.reset}  ${C.cyan}${f.location}${C.reset}\n`;
             yield `     ${C.dim}Reason:${C.reset} ${C.yellow}${f.message}${C.reset}\n`;
-        });
+        }
         yield '\n';
     } else {
         yield `\n${C.bold}${C.green}All checks passed.${C.reset}\n\n`;
