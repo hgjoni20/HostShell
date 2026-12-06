@@ -17,6 +17,7 @@ const {
     resolveSafeStaticDir
 } = require('../services/caddyService');
 const {
+    db,
     createDbDraft,
     getValidDbDraftForUser,
     attachSeedToDbDraft,
@@ -40,7 +41,8 @@ const {
     generateDraftCredentials,
     stageDatabaseSeedFile,
     provisionDatabaseFromDraft,
-    removeSqliteServiceDir
+    removeSqliteServiceDir,
+    dropProvisionedDatabase
 } = require('../services/dbProvisionService');
 const { verifyAllContainers } = require('../services/healthService');
 const { clearStaticPreviewCache } = require('../services/staticService');
@@ -58,6 +60,65 @@ async function renameDirIfExists(oldDir, newDir) {
     if (fs.existsSync(oldDir) && !fs.existsSync(newDir)) {
         await fs.promises.rename(oldDir, newDir);
     }
+}
+
+function resolveProvisionedDbIdentity(project, userId) {
+    const engine = project?.db_engine;
+    if (engine !== 'postgres' && engine !== 'mysql') {
+        return null;
+    }
+
+    try {
+        const draftRow = db.prepare(`
+            SELECT db_name, db_user
+            FROM db_drafts
+            WHERE service_name = ? AND user_id = ? AND engine = ?
+            ORDER BY created_at DESC
+            LIMIT 1
+        `).get(project.name, userId, engine);
+
+        if (draftRow?.db_name) {
+            return {
+                dbName: draftRow.db_name,
+                dbUser: draftRow.db_user || null
+            };
+        }
+    } catch (_) {}
+
+    // Fallback: parse connection URL from project env_json / config_json (in case consumed draft was purged after 24h)
+    const envCandidates = [];
+    try {
+        const envObj = JSON.parse(project.env_json || '{}');
+        if (envObj && typeof envObj === 'object') {
+            envCandidates.push(...Object.values(envObj));
+        }
+    } catch (_) {}
+
+    try {
+        const cfgObj = JSON.parse(project.config_json || '{}');
+        if (cfgObj?.environment && typeof cfgObj.environment === 'object') {
+            envCandidates.push(...Object.values(cfgObj.environment));
+        }
+    } catch (_) {}
+
+    const expectedProtocols = engine === 'postgres'
+        ? new Set(['postgresql:', 'postgres:'])
+        : new Set(['mysql:']);
+
+    for (const rawVal of envCandidates) {
+        if (typeof rawVal !== 'string') continue;
+        try {
+            const parsed = new URL(rawVal.trim());
+            if (!expectedProtocols.has(parsed.protocol)) continue;
+            const dbName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+            const dbUser = parsed.username ? decodeURIComponent(parsed.username) : null;
+            if (dbName) {
+                return { dbName, dbUser };
+            }
+        } catch (_) {}
+    }
+
+    return null;
 }
 
 async function systemStatus(req, res) {
@@ -811,6 +872,18 @@ async function deleteService(req, res, next) {
         }
 
         await removeCaddyRoute(name);
+
+        if (project.db_engine === 'postgres' || project.db_engine === 'mysql') {
+            const dbIdentity = resolveProvisionedDbIdentity(project, req.user.id);
+            if (dbIdentity?.dbName) {
+                await dropProvisionedDatabase({
+                    engine: project.db_engine,
+                    dbName: dbIdentity.dbName,
+                    dbUser: dbIdentity.dbUser
+                });
+            }
+        }
+
         deleteProjectByNameForUser(name, req.user.id);
         clearStaticPreviewCache(name);
 

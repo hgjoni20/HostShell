@@ -123,11 +123,14 @@ async function register(req, res, next) {
             });
         }
 
+        const neutralMessage = 'If this email can be registered, a 6-digit verification code has been sent.';
         const existing = getUserByEmail(email);
         if (existing) {
-            return res.status(409).json({
-                success: false,
-                error: 'An account with this email already exists.'
+            return res.status(202).json({
+                success: true,
+                requiresVerification: true,
+                email,
+                message: neutralMessage
             });
         }
 
@@ -152,7 +155,7 @@ async function register(req, res, next) {
             success: true,
             requiresVerification: true,
             email,
-            message: 'Account created. Enter the 6-digit verification code sent to your email.'
+            message: neutralMessage
         });
     } catch (err) {
         next(err);
@@ -234,13 +237,13 @@ async function resendCode(req, res, next) {
             return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
         }
 
+        const genericMessage = 'If an unverified account exists for this email, a new code has been sent.';
         const user = getUserByEmail(email);
-        if (!user) {
-            return res.status(404).json({ success: false, error: 'Account not found.' });
-        }
-
-        if (user.email_verified === 1) {
-            return res.status(400).json({ success: false, error: 'This email is already verified.' });
+        if (!user || user.email_verified === 1) {
+            return res.status(200).json({
+                success: true,
+                message: genericMessage
+            });
         }
 
         const elapsed = getSecondsSince(user.otp_last_sent_at);
@@ -260,9 +263,9 @@ async function resendCode(req, res, next) {
         setUserOtp(user.id, codeHash, expiresAt, sentAt);
         await sendVerificationCodeEmail(email, code);
 
-        return res.json({
+        return res.status(200).json({
             success: true,
-            message: 'A new 6-digit verification code has been sent.'
+            message: genericMessage
         });
     } catch (err) {
         next(err);

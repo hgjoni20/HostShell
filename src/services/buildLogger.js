@@ -2,7 +2,7 @@ const { appendBuildLog } = require('./dbService');
 
 function sanitizeSecrets(text) {
     return String(text || '')
-        .replace(/(https?:\/\/)([^@\s/]+)@/gi, '$1***@')
+        .replace(/(https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/([^@\s/]+)@/gi, '$1://***@')
         .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1***');
 }
 

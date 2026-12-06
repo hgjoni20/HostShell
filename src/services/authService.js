@@ -12,6 +12,7 @@ const SESSION_TTL_SECONDS = Number(process.env.SESSION_TTL_SECONDS) || 7 * 24 * 
 const OTP_TTL_MINUTES = 10;
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_RESEND_COOLDOWN_SECONDS = 60;
+const OTP_SECRET = (process.env.OTP_SECRET && process.env.OTP_SECRET.trim()) || crypto.randomBytes(32).toString('hex');
 
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };
@@ -48,7 +49,7 @@ function generateSixDigitCode() {
 
 function hashOtpCode(email, code) {
     return crypto
-        .createHash('sha256')
+        .createHmac('sha256', OTP_SECRET)
         .update(`${String(email).toLowerCase()}:${String(code).trim()}`)
         .digest('hex');
 }
