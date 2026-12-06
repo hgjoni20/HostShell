@@ -41,6 +41,7 @@ const {
     removeSqliteServiceDir,
     dropProvisionedDatabase
 } = require('../services/dbProvisionService');
+const { BUILDS_ROOT, resolveSafeBuildDir } = require('../services/gitService');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -177,11 +178,9 @@ async function verifyEmail(req, res, next) {
         }
 
         if (user.email_verified === 1) {
-            const { rawToken } = createSession(user.id);
-            res.setHeader('Set-Cookie', buildSessionCookie(rawToken, req));
-            return res.json({
-                success: true,
-                user: { id: user.id, email: user.email }
+            return res.status(400).json({
+                success: false,
+                error: 'Email is already verified. Please sign in.'
             });
         }
 
@@ -359,6 +358,21 @@ async function deleteAccount(req, res, next) {
             });
         }
 
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+        if (!password || password.length > 128) {
+            return res.status(400).json({
+                success: false,
+                error: 'Current password is required to delete your account.'
+            });
+        }
+
+        if (!verifyPassword(password, user.hash)) {
+            return res.status(401).json({
+                success: false,
+                error: 'Incorrect password.'
+            });
+        }
+
         const userProjects = db.prepare('SELECT * FROM projects WHERE user_id = ?').all(user.id);
         const busyProject = userProjects.find((proj) => activeDeploys.has(proj.name));
         if (busyProject) {
@@ -368,13 +382,17 @@ async function deleteAccount(req, res, next) {
             });
         }
 
+        if (userProjects.length > 0) {
+            return res.status(409).json({
+                success: false,
+                error: `Cannot delete account while you have ${userProjects.length} active project(s). Please delete all projects first.`
+            });
+        }
+
         const userDrafts = db.prepare(
             'SELECT id, engine, db_name, db_user, service_name, seed_file_path FROM db_drafts WHERE user_id = ?'
         ).all(user.id);
 
-        const buildsDir = path.resolve(
-            process.env.BUILDS_DIR || '/home/server/minipaas/builds'
-        );
         const altStaticRoot = process.env.STATIC_DIR ? path.resolve(process.env.STATIC_DIR) : null;
 
         for (const proj of userProjects) {
@@ -390,7 +408,9 @@ async function deleteAccount(req, res, next) {
                 clearStaticPreviewCache(proj.name);
             } catch (_) {}
 
-            removePathIfSafe(path.join(buildsDir, proj.name), buildsDir);
+            try {
+                removePathIfSafe(resolveSafeBuildDir(proj.name), BUILDS_ROOT);
+            } catch (_) {}
 
             try {
                 removePathIfSafe(resolveSafeStaticDir(proj.name), STATIC_SERVE_ROOT);

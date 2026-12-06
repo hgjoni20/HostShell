@@ -17,12 +17,21 @@ const SQLITE_DATA_DIR = path.resolve(
 const SQLITE_CONTAINER_DIR = (process.env.SQLITE_CONTAINER_DIR || '/data').replace(/\/+$/, '') || '/data';
 const DB_SEED_STAGING_DIR = path.join(SQLITE_DATA_DIR, '_staging');
 const MAX_DB_SEED_BYTES = Number(process.env.MAX_DB_SEED_BYTES || 50 * 1024 * 1024); // 50 MB
+const SQLITE_IMPORT_TIMEOUT_MS = Number(process.env.SQLITE_IMPORT_TIMEOUT_MS || 15000); // 15s
 
 const ALLOWED_SEED_EXTS = {
     sqlite: new Set(['.db', '.sqlite', '.sqlite3', '.sql']),
     postgres: new Set(['.sql', '.dump', '.backup']),
     mysql: new Set(['.sql'])
 };
+
+const FORBIDDEN_SQLITE_PATTERNS = [
+    /\bATTACH\b/i,
+    /\bDETACH\b/i,
+    /\bPRAGMA\b/i,
+    /\bVACUUM\s+INTO\b/i,
+    /\bload_extension\s*\(/i
+];
 
 function createHttpError(message, statusCode = 400) {
     const err = new Error(message);
@@ -38,6 +47,84 @@ function assertSafeIdentifier(val, label) {
 
 function escapeSqlLiteral(val) {
     return String(val).replace(/'/g, "''");
+}
+
+function validateSqliteSeedSql(sqlScript) {
+    if (typeof sqlScript !== 'string') {
+        throw createHttpError('Invalid SQLite seed script.', 400);
+    }
+
+    // Strip SQL comments and single-quoted string literals before scanning for forbidden keywords
+    const stripped = sqlScript
+        .replace(/\/\*[\s\S]*?\*\//g, ' ')
+        .replace(/--[^\r\n]*/g, ' ')
+        .replace(/'(?:''|[^'])*'/g, "''");
+
+    for (const pattern of FORBIDDEN_SQLITE_PATTERNS) {
+        if (pattern.test(stripped)) {
+            throw createHttpError(
+                'Unsafe SQLite statement detected in seed file (ATTACH, DETACH, PRAGMA, VACUUM INTO, and load_extension are not allowed).',
+                400
+            );
+        }
+    }
+}
+
+function importSqliteSqlSafely(hostFilePath, seedFilePath, timeoutMs = SQLITE_IMPORT_TIMEOUT_MS) {
+    return new Promise((resolve, reject) => {
+        const child = spawn('sqlite3', ['-safe', '-bail', hostFilePath], {
+            stdio: ['pipe', 'pipe', 'pipe']
+        });
+        const stream = fs.createReadStream(seedFilePath);
+
+        let stderr = '';
+        let timedOut = false;
+
+        const timer = setTimeout(() => {
+            timedOut = true;
+            stream.destroy();
+            child.kill('SIGKILL');
+        }, timeoutMs);
+
+        child.stderr.on('data', (chunk) => {
+            if (stderr.length < 4096) {
+                stderr += chunk.toString('utf8');
+            }
+        });
+
+        child.on('error', (err) => {
+            clearTimeout(timer);
+            stream.destroy();
+            if (err.code === 'ENOENT') {
+                return reject(new Error('sqlite3 CLI is required on the host for safe .sql imports.'));
+            }
+            reject(new Error(`Failed to start SQLite safe import: ${err.message}`));
+        });
+
+        stream.on('error', (err) => {
+            clearTimeout(timer);
+            child.kill('SIGKILL');
+            reject(new Error(`Failed to read staged SQLite seed file: ${err.message}`));
+        });
+
+        child.stdin.on('error', () => {
+            // Process may exit early on SQL error; handled on close
+        });
+
+        child.on('close', (code) => {
+            clearTimeout(timer);
+            if (timedOut) {
+                return reject(new Error(`SQLite seed import timed out after ${timeoutMs}ms.`));
+            }
+            if (code !== 0) {
+                const detail = stderr.trim() || `exit code ${code}`;
+                return reject(new Error(`SQLite seed import failed: ${detail}`));
+            }
+            resolve();
+        });
+
+        stream.pipe(child.stdin);
+    });
 }
 
 function ensureStorageDirs() {
@@ -169,6 +256,9 @@ async function stageDatabaseSeedFile({ draftId, engine, originalName, buffer }) 
             if (buffer.includes(0x00)) {
                 throw createHttpError('Invalid .sql file: binary null bytes detected.', 400);
             }
+            if (engine === 'sqlite') {
+                validateSqliteSeedSql(buffer.toString('utf8'));
+            }
         }
     } catch (err) {
         await fs.promises.rm(stagingPath, { force: true }).catch(() => {});
@@ -242,12 +332,8 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
             const seedExt = path.extname(seedPath).toLowerCase();
             if (seedExt === '.sql') {
                 const sqlScript = await fs.promises.readFile(seedPath, 'utf8');
-                const tmpDb = new Database(hostFilePath);
-                try {
-                    tmpDb.exec(sqlScript);
-                } finally {
-                    tmpDb.close();
-                }
+                validateSqliteSeedSql(sqlScript);
+                await importSqliteSqlSafely(hostFilePath, seedPath);
             } else {
                 await fs.promises.copyFile(seedPath, hostFilePath);
             }
@@ -478,6 +564,7 @@ module.exports = {
     DB_SEED_STAGING_DIR,
     MAX_DB_SEED_BYTES,
     DRAFT_ID_REGEX,
+    validateSqliteSeedSql,
     resolveSafeSqliteServiceDir,
     generateDraftCredentials,
     stageDatabaseSeedFile,

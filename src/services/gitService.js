@@ -1,7 +1,9 @@
 const { spawn } = require('child_process');
+const dns = require('dns').promises;
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { isPrivateOrLocalHostname } = require('../middlewares/validateService');
 
 const BUILDS_ROOT = path.resolve(process.env.BUILDS_ROOT || path.join(os.homedir(), 'minipaas/builds'));
 const GIT_CLONE_TIMEOUT_MS = Number(process.env.GIT_CLONE_TIMEOUT_MS || 90000);
@@ -14,7 +16,45 @@ function resolveSafeBuildDir(serviceName) {
     return resolved;
 }
 
+async function assertPublicRepoHost(repoUrl) {
+    let parsed;
+    try {
+        parsed = new URL(String(repoUrl || '').trim());
+    } catch (_) {
+        throw new Error('Invalid repository URL.');
+    }
+
+    if (parsed.protocol !== 'https:') {
+        throw new Error('Only HTTPS Git repository URLs are allowed.');
+    }
+
+    if (isPrivateOrLocalHostname(parsed.hostname)) {
+        throw new Error('Repository host cannot point to a private or local network address.');
+    }
+
+    let records;
+    try {
+        records = await dns.lookup(parsed.hostname, { all: true });
+    } catch (err) {
+        throw new Error(`Failed to resolve repository hostname "${parsed.hostname}": ${err.message}`);
+    }
+
+    if (!Array.isArray(records) || records.length === 0) {
+        throw new Error(`Repository hostname "${parsed.hostname}" did not resolve to any IP address.`);
+    }
+
+    for (const record of records) {
+        if (isPrivateOrLocalHostname(record.address)) {
+            throw new Error(
+                `Blocked repository clone: "${parsed.hostname}" resolved to private or local IP (${record.address}).`
+            );
+        }
+    }
+}
+
 async function cloneRepository(serviceName, repoUrl, branch = 'main', onRaw = () => {}) {
+    await assertPublicRepoHost(repoUrl);
+
     const targetDir = resolveSafeBuildDir(serviceName);
     const safeBranch = String(branch || 'main').trim();
 
@@ -24,6 +64,9 @@ async function cloneRepository(serviceName, repoUrl, branch = 'main', onRaw = ()
     return new Promise((resolve, reject) => {
         const args = [
             '-c', 'core.hooksPath=/dev/null',
+            '-c', 'protocol.allow=never',
+            '-c', 'protocol.https.allow=always',
+            '-c', 'http.followRedirects=false',
             'clone',
             '--branch', safeBranch,
             '--single-branch',
@@ -35,7 +78,9 @@ async function cloneRepository(serviceName, repoUrl, branch = 'main', onRaw = ()
 
         const child = spawn('git', args, {
             env: {
-                ...process.env,
+                PATH: process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+                HOME: process.env.HOME || os.homedir(),
+                LANG: process.env.LANG || 'C.UTF-8',
                 GIT_TERMINAL_PROMPT: '0',
                 GIT_CONFIG_NOSYSTEM: '1',
                 GIT_LFS_SKIP_SMUDGE: '1'
@@ -86,4 +131,4 @@ async function cloneRepository(serviceName, repoUrl, branch = 'main', onRaw = ()
     });
 }
 
-module.exports = { cloneRepository, resolveSafeBuildDir, BUILDS_ROOT };
+module.exports = { cloneRepository, resolveSafeBuildDir, assertPublicRepoHost, BUILDS_ROOT };

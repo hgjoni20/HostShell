@@ -15,8 +15,16 @@ const PORT = process.env.PORT || 4000;
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
-// Internal preview proxy (mounted before panel security headers/CORS)
-app.use('/preview/:name', proxyToService);
+// Internal preview proxy (disabled in production when Caddy subdomains are active)
+const enablePreviewProxy = process.env.ENABLE_CADDY !== 'true' || process.env.ALLOW_SAME_ORIGIN_PREVIEW === 'true';
+
+if (enablePreviewProxy) {
+    app.use('/preview/:name', proxyToService);
+} else {
+    app.use('/preview/:name', (_req, res) => {
+        res.status(404).type('text/plain').send('Preview proxy is disabled when Caddy subdomains are enabled.');
+    });
+}
 
 // Security headers for control panel UI & API
 app.use((req, res, next) => {

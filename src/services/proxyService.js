@@ -23,6 +23,11 @@ function proxyToService(req, res, next) {
         return res.redirect(301, `/preview/${name}/`);
     }
 
+    if (project.maintenance_mode) {
+        res.setHeader('Retry-After', '60');
+        return res.status(503).type('text/plain').send('503 Service Unavailable: Service is under maintenance.');
+    }
+
     if (project.compute_plan === 'static') {
         const middleware = getStaticPreviewMiddleware(name);
         return middleware(req, res, (err) => {
@@ -37,6 +42,12 @@ function proxyToService(req, res, next) {
     const targetHost = CADDY_IN_DOCKER ? containerName : '127.0.0.1';
     const targetPort = CADDY_IN_DOCKER ? project.container_port : project.host_port;
 
+    const forwardHeaders = { ...req.headers };
+    delete forwardHeaders.cookie;
+    delete forwardHeaders.authorization;
+    delete forwardHeaders['proxy-authorization'];
+    forwardHeaders.host = req.headers.host || `${targetHost}:${targetPort}`;
+
     const proxyReq = http.request(
         {
             hostname: targetHost,
@@ -44,10 +55,7 @@ function proxyToService(req, res, next) {
             path: req.url || '/',
             method: req.method,
             timeout: 30000,
-            headers: {
-                ...req.headers,
-                host: req.headers.host || `${targetHost}:${targetPort}`
-            }
+            headers: forwardHeaders
         },
         (proxyRes) => {
             res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
