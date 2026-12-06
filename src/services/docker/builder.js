@@ -145,7 +145,8 @@ function runDockerBuild(imageTag, buildDir, onRaw = () => {}, computePlan = 'sta
         const args = [
             'build',
             '--memory', memory,
-            '--cpus', cpus,
+            '--cpu-period', '100000',
+            '--cpu-quota', String(Math.max(10000, Math.round(Number(cpus) * 100000))),
             '-t', imageTag,
             buildDir
         ];
