@@ -18,6 +18,7 @@ const SQLITE_CONTAINER_DIR = (process.env.SQLITE_CONTAINER_DIR || '/data').repla
 const DB_SEED_STAGING_DIR = path.join(SQLITE_DATA_DIR, '_staging');
 const MAX_DB_SEED_BYTES = Number(process.env.MAX_DB_SEED_BYTES || 50 * 1024 * 1024); // 50 MB
 const SQLITE_IMPORT_TIMEOUT_MS = Number(process.env.SQLITE_IMPORT_TIMEOUT_MS || 15000); // 15s
+const DB_IMPORT_TIMEOUT_MS = Number(process.env.DB_IMPORT_TIMEOUT_MS || 90000); // 90s
 
 const ALLOWED_SEED_EXTS = {
     sqlite: new Set(['.db', '.sqlite', '.sqlite3', '.sql']),
@@ -47,6 +48,34 @@ function assertSafeIdentifier(val, label) {
 
 function escapeSqlLiteral(val) {
     return String(val).replace(/'/g, "''");
+}
+
+function resolveContainerOwnerIds() {
+    const defaultUid = typeof process.getuid === 'function' ? process.getuid() : 0;
+    const defaultGid = typeof process.getgid === 'function' ? process.getgid() : 0;
+    const uid = Number(process.env.SQLITE_UID ?? defaultUid);
+    const gid = Number(process.env.SQLITE_GID ?? defaultGid);
+    return {
+        uid: Number.isInteger(uid) && uid >= 0 ? uid : defaultUid,
+        gid: Number.isInteger(gid) && gid >= 0 ? gid : defaultGid
+    };
+}
+
+function applySqliteOwnershipAndModes(hostDir, hostFilePath) {
+    fs.chmodSync(hostDir, 0o750);
+    if (hostFilePath && fs.existsSync(hostFilePath)) {
+        fs.chmodSync(hostFilePath, 0o660);
+    }
+
+    const { uid, gid } = resolveContainerOwnerIds();
+    try {
+        fs.chownSync(hostDir, uid, gid);
+        if (hostFilePath && fs.existsSync(hostFilePath)) {
+            fs.chownSync(hostFilePath, uid, gid);
+        }
+    } catch (_) {
+        // Non-root processes without CAP_CHOWN may skip ownership change when already owned
+    }
 }
 
 function validateSqliteSeedSql(sqlScript) {
@@ -80,9 +109,14 @@ function importSqliteSqlSafely(hostFilePath, seedFilePath, timeoutMs = SQLITE_IM
         let stderr = '';
         let timedOut = false;
 
+        const cleanupStream = () => {
+            stream.removeAllListeners();
+            stream.destroy();
+        };
+
         const timer = setTimeout(() => {
             timedOut = true;
-            stream.destroy();
+            cleanupStream();
             child.kill('SIGKILL');
         }, timeoutMs);
 
@@ -94,7 +128,7 @@ function importSqliteSqlSafely(hostFilePath, seedFilePath, timeoutMs = SQLITE_IM
 
         child.on('error', (err) => {
             clearTimeout(timer);
-            stream.destroy();
+            cleanupStream();
             if (err.code === 'ENOENT') {
                 return reject(new Error('sqlite3 CLI is required on the host for safe .sql imports.'));
             }
@@ -103,6 +137,7 @@ function importSqliteSqlSafely(hostFilePath, seedFilePath, timeoutMs = SQLITE_IM
 
         stream.on('error', (err) => {
             clearTimeout(timer);
+            cleanupStream();
             child.kill('SIGKILL');
             reject(new Error(`Failed to read staged SQLite seed file: ${err.message}`));
         });
@@ -113,6 +148,7 @@ function importSqliteSqlSafely(hostFilePath, seedFilePath, timeoutMs = SQLITE_IM
 
         child.on('close', (code) => {
             clearTimeout(timer);
+            cleanupStream();
             if (timedOut) {
                 return reject(new Error(`SQLite seed import timed out after ${timeoutMs}ms.`));
             }
@@ -272,12 +308,25 @@ async function stageDatabaseSeedFile({ draftId, engine, originalName, buffer }) 
     };
 }
 
-function runDockerImportStream(dockerArgs, seedFilePath, label) {
+function runDockerImportStream(dockerArgs, seedFilePath, label, timeoutMs = DB_IMPORT_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
         const child = spawn('docker', dockerArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
         const stream = fs.createReadStream(seedFilePath);
 
         let stderr = '';
+        let timedOut = false;
+
+        const cleanupStream = () => {
+            stream.removeAllListeners();
+            stream.destroy();
+        };
+
+        const timer = setTimeout(() => {
+            timedOut = true;
+            cleanupStream();
+            child.kill('SIGKILL');
+        }, timeoutMs);
+
         child.stderr.on('data', (chunk) => {
             if (stderr.length < 4096) {
                 stderr += chunk.toString('utf8');
@@ -285,11 +334,14 @@ function runDockerImportStream(dockerArgs, seedFilePath, label) {
         });
 
         child.on('error', (err) => {
-            stream.destroy();
+            clearTimeout(timer);
+            cleanupStream();
             reject(new Error(`Failed to start ${label} import: ${err.message}`));
         });
 
         stream.on('error', (err) => {
+            clearTimeout(timer);
+            cleanupStream();
             child.kill('SIGKILL');
             reject(new Error(`Failed to read staged seed file: ${err.message}`));
         });
@@ -299,6 +351,11 @@ function runDockerImportStream(dockerArgs, seedFilePath, label) {
         });
 
         child.on('close', (code) => {
+            clearTimeout(timer);
+            cleanupStream();
+            if (timedOut) {
+                return reject(new Error(`${label} seed import timed out after ${timeoutMs}ms.`));
+            }
             if (code !== 0) {
                 const detail = stderr.trim() || `exit code ${code}`;
                 return reject(new Error(`${label} seed import failed: ${detail}`));
@@ -308,6 +365,59 @@ function runDockerImportStream(dockerArgs, seedFilePath, label) {
 
         stream.pipe(child.stdin);
     });
+}
+
+async function runWithPgPass(container, secret, fn) {
+    const passFile = `/tmp/.pgpass_${crypto.randomBytes(12).toString('hex')}`;
+    const line = `*:*:*:*:${String(secret ?? '').replace(/[:\r\n]/g, '')}\n`;
+    const encodedLine = Buffer.from(line, 'utf8').toString('base64');
+
+    await execFileAsync('docker', [
+        'exec',
+        container,
+        'sh',
+        '-c',
+        `printf '%s' "${encodedLine}" | base64 -d > "${passFile}" && chmod 0600 "${passFile}"`
+    ]);
+
+    try {
+        return await fn(passFile);
+    } finally {
+        await execFileAsync('docker', [
+            'exec',
+            container,
+            'rm',
+            '-f',
+            passFile
+        ]).catch(() => {});
+    }
+}
+
+async function runWithMysqlDefaultsFile(container, user, secret, fn) {
+    const cnfFile = `/tmp/.my_${crypto.randomBytes(12).toString('hex')}.cnf`;
+    const escapedSecret = String(secret ?? '').replace(/["\\\r\n]/g, '');
+    const content = `[client]\nuser="${user}"\npassword="${escapedSecret}"\n`;
+    const encoded = Buffer.from(content, 'utf8').toString('base64');
+
+    await execFileAsync('docker', [
+        'exec',
+        container,
+        'sh',
+        '-c',
+        `printf '%s' "${encoded}" | base64 -d > "${cnfFile}" && chmod 0600 "${cnfFile}"`
+    ]);
+
+    try {
+        return await fn(cnfFile);
+    } finally {
+        await execFileAsync('docker', [
+            'exec',
+            container,
+            'rm',
+            '-f',
+            cnfFile
+        ]).catch(() => {});
+    }
 }
 
 async function provisionDatabaseFromDraft(draft, serviceName) {
@@ -322,8 +432,7 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
         ensureStorageDirs();
 
         const hostDir = resolveSafeSqliteServiceDir(serviceName);
-        fs.mkdirSync(hostDir, { recursive: true });
-        fs.chmodSync(hostDir, 0o777);
+        fs.mkdirSync(hostDir, { recursive: true, mode: 0o750 });
 
         const hostFilePath = path.join(hostDir, `${draft.db_name}.sqlite`);
         const containerFilePath = `${SQLITE_CONTAINER_DIR}/${draft.db_name}.sqlite`;
@@ -348,7 +457,7 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
             }
         }
 
-        fs.chmodSync(hostFilePath, 0o666);
+        applySqliteOwnershipAndModes(hostDir, hostFilePath);
 
         return {
             engine: 'sqlite',
@@ -371,75 +480,83 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
         const createRoleSql = `DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${draft.db_user}') THEN CREATE USER "${draft.db_user}" WITH PASSWORD '${safePass}'; END IF; END $$;`;
         const createDbSql = `CREATE DATABASE "${draft.db_name}" OWNER "${draft.db_user}";`;
 
-        await execFileAsync('docker', [
-            'exec',
-            '-e',
-            `PGPASSWORD=${pgPassword}`,
-            container,
-            'psql',
-            '-U',
-            adminUser,
-            '-v',
-            'ON_ERROR_STOP=1',
-            '-c',
-            createRoleSql
-        ]);
+        await runWithPgPass(container, pgPassword, async (adminPassFile) => {
+            await execFileAsync('docker', [
+                'exec',
+                '-e',
+                `PGPASSFILE=${adminPassFile}`,
+                container,
+                'psql',
+                '-w',
+                '-U',
+                adminUser,
+                '-v',
+                'ON_ERROR_STOP=1',
+                '-c',
+                createRoleSql
+            ]);
 
-        await execFileAsync('docker', [
-            'exec',
-            '-e',
-            `PGPASSWORD=${pgPassword}`,
-            container,
-            'psql',
-            '-U',
-            adminUser,
-            '-v',
-            'ON_ERROR_STOP=1',
-            '-c',
-            createDbSql
-        ]);
+            await execFileAsync('docker', [
+                'exec',
+                '-e',
+                `PGPASSFILE=${adminPassFile}`,
+                container,
+                'psql',
+                '-w',
+                '-U',
+                adminUser,
+                '-v',
+                'ON_ERROR_STOP=1',
+                '-c',
+                createDbSql
+            ]);
+        });
 
         if (seedPath) {
             const seedExt = path.extname(seedPath).toLowerCase();
-            if (seedExt === '.dump' || seedExt === '.backup') {
-                await runDockerImportStream(
-                    [
-                        'exec',
-                        '-i',
-                        '-e',
-                        `PGPASSWORD=${draft.db_pass}`,
-                        container,
-                        'pg_restore',
-                        '-U',
-                        draft.db_user,
-                        '-d',
-                        draft.db_name,
-                        '--no-owner',
-                        '--no-privileges'
-                    ],
-                    seedPath,
-                    'PostgreSQL'
-                );
-            } else {
-                await runDockerImportStream(
-                    [
-                        'exec',
-                        '-i',
-                        '-e',
-                        `PGPASSWORD=${draft.db_pass}`,
-                        container,
-                        'psql',
-                        '-U',
-                        draft.db_user,
-                        '-d',
-                        draft.db_name,
-                        '-v',
-                        'ON_ERROR_STOP=1'
-                    ],
-                    seedPath,
-                    'PostgreSQL'
-                );
-            }
+            await runWithPgPass(container, draft.db_pass, async (userPassFile) => {
+                if (seedExt === '.dump' || seedExt === '.backup') {
+                    await runDockerImportStream(
+                        [
+                            'exec',
+                            '-i',
+                            '-e',
+                            `PGPASSFILE=${userPassFile}`,
+                            container,
+                            'pg_restore',
+                            '-w',
+                            '-U',
+                            draft.db_user,
+                            '-d',
+                            draft.db_name,
+                            '--no-owner',
+                            '--no-privileges'
+                        ],
+                        seedPath,
+                        'PostgreSQL'
+                    );
+                } else {
+                    await runDockerImportStream(
+                        [
+                            'exec',
+                            '-i',
+                            '-e',
+                            `PGPASSFILE=${userPassFile}`,
+                            container,
+                            'psql',
+                            '-w',
+                            '-U',
+                            draft.db_user,
+                            '-d',
+                            draft.db_name,
+                            '-v',
+                            'ON_ERROR_STOP=1'
+                        ],
+                        seedPath,
+                        'PostgreSQL'
+                    );
+                }
+            });
             await fs.promises.rm(seedPath, { force: true }).catch(() => {});
         }
 
@@ -463,30 +580,32 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
             'FLUSH PRIVILEGES;'
         ].join(' ');
 
-        const args = ['exec'];
-        if (rootPass) {
-            args.push('-e', `MYSQL_PWD=${rootPass}`);
-        }
-        args.push(container, 'mysql', '-u', 'root', '-e', sql);
-
-        await execFileAsync('docker', args);
+        await runWithMysqlDefaultsFile(container, 'root', rootPass, async (rootCnf) => {
+            await execFileAsync('docker', [
+                'exec',
+                container,
+                'mysql',
+                `--defaults-extra-file=${rootCnf}`,
+                '-e',
+                sql
+            ]);
+        });
 
         if (seedPath) {
-            await runDockerImportStream(
-                [
-                    'exec',
-                    '-i',
-                    '-e',
-                    `MYSQL_PWD=${draft.db_pass}`,
-                    container,
-                    'mysql',
-                    '-u',
-                    draft.db_user,
-                    draft.db_name
-                ],
-                seedPath,
-                'MySQL'
-            );
+            await runWithMysqlDefaultsFile(container, draft.db_user, draft.db_pass, async (userCnf) => {
+                await runDockerImportStream(
+                    [
+                        'exec',
+                        '-i',
+                        container,
+                        'mysql',
+                        `--defaults-extra-file=${userCnf}`,
+                        draft.db_name
+                    ],
+                    seedPath,
+                    'MySQL'
+                );
+            });
             await fs.promises.rm(seedPath, { force: true }).catch(() => {});
         }
 
@@ -523,23 +642,25 @@ async function dropProvisionedDatabase({ engine, dbName, dbUser }) {
         const adminUser = process.env.PG_SUPERUSER || 'postgres';
         const pgPassword = process.env.PG_SUPERUSER_PASSWORD || '';
 
-        await execFileAsync('docker', [
-            'exec', '-e', `PGPASSWORD=${pgPassword}`, container,
-            'psql', '-U', adminUser, '-v', 'ON_ERROR_STOP=1',
-            '-c', `DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE);`
-        ]).catch(async () => {
+        await runWithPgPass(container, pgPassword, async (adminPassFile) => {
             await execFileAsync('docker', [
-                'exec', '-e', `PGPASSWORD=${pgPassword}`, container,
-                'psql', '-U', adminUser, '-c', `DROP DATABASE IF EXISTS "${dbName}";`
-            ]).catch(() => {});
-        });
+                'exec', '-e', `PGPASSFILE=${adminPassFile}`, container,
+                'psql', '-w', '-U', adminUser, '-v', 'ON_ERROR_STOP=1',
+                '-c', `DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE);`
+            ]).catch(async () => {
+                await execFileAsync('docker', [
+                    'exec', '-e', `PGPASSFILE=${adminPassFile}`, container,
+                    'psql', '-w', '-U', adminUser, '-c', `DROP DATABASE IF EXISTS "${dbName}";`
+                ]).catch(() => {});
+            });
 
-        if (safeUser) {
-            await execFileAsync('docker', [
-                'exec', '-e', `PGPASSWORD=${pgPassword}`, container,
-                'psql', '-U', adminUser, '-c', `DROP USER IF EXISTS "${safeUser}";`
-            ]).catch(() => {});
-        }
+            if (safeUser) {
+                await execFileAsync('docker', [
+                    'exec', '-e', `PGPASSFILE=${adminPassFile}`, container,
+                    'psql', '-w', '-U', adminUser, '-c', `DROP USER IF EXISTS "${safeUser}";`
+                ]).catch(() => {});
+            }
+        }).catch(() => {});
     } else if (engine === 'mysql') {
         const container = process.env.MYSQL_CONTAINER || 'hostshell-mysql';
         const rootPass = process.env.MYSQL_ROOT_PASSWORD || '';
@@ -549,12 +670,16 @@ async function dropProvisionedDatabase({ engine, dbName, dbUser }) {
         }
         statements.push('FLUSH PRIVILEGES;');
 
-        const args = ['exec'];
-        if (rootPass) {
-            args.push('-e', `MYSQL_PWD=${rootPass}`);
-        }
-        args.push(container, 'mysql', '-u', 'root', '-e', statements.join(' '));
-        await execFileAsync('docker', args).catch(() => {});
+        await runWithMysqlDefaultsFile(container, 'root', rootPass, async (rootCnf) => {
+            await execFileAsync('docker', [
+                'exec',
+                container,
+                'mysql',
+                `--defaults-extra-file=${rootCnf}`,
+                '-e',
+                statements.join(' ')
+            ]).catch(() => {});
+        }).catch(() => {});
     }
 }
 
