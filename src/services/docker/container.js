@@ -24,6 +24,40 @@ const STARTUP_STABILITY_MS =
         ? Math.floor(parsedStabilityMs)
         : 2000;
 
+function buildPersistentBinds(config = {}) {
+    const { database, persistentStorage } = config;
+    const bindsByContainerDir = new Map();
+
+    if (database?.engine === 'sqlite' && database.mountHostDir && database.mountContainerDir) {
+        bindsByContainerDir.set(
+            database.mountContainerDir,
+            `${database.mountHostDir}:${database.mountContainerDir}:rw`
+        );
+    }
+
+    const baseMount = persistentStorage?.baseMount;
+    if (baseMount?.hostDir && baseMount?.containerDir && !bindsByContainerDir.has(baseMount.containerDir)) {
+        bindsByContainerDir.set(
+            baseMount.containerDir,
+            `${baseMount.hostDir}:${baseMount.containerDir}:rw`
+        );
+    }
+
+    for (const mount of persistentStorage?.extraBinds || []) {
+        if (!mount?.hostDir || !mount?.containerDir) continue;
+        const containerDir = String(mount.containerDir).replace(/\/+$/, '');
+        // Never allow binding directly onto / or /app (would shadow source code)
+        if (!containerDir.startsWith('/app/') || containerDir.includes('..')) {
+            continue;
+        }
+        if (!bindsByContainerDir.has(containerDir)) {
+            bindsByContainerDir.set(containerDir, `${mount.hostDir}:${containerDir}:rw`);
+        }
+    }
+
+    return Array.from(bindsByContainerDir.values());
+}
+
 async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) {
     const onStep = callbacks.onStep || (() => {});
     const onRaw = callbacks.onRaw || (() => {});
@@ -99,12 +133,10 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
         SecurityOpt: ['no-new-privileges:true']
     };
 
-    if (database?.engine === 'sqlite' && database.mountHostDir && database.mountContainerDir) {
-        hostConfig.Binds = [
-            ...(hostConfig.Binds || []),
-            `${database.mountHostDir}:${database.mountContainerDir}:rw`
-        ];
-        onStep('DEPLOY', `Mounting persistent SQLite storage at ${database.mountContainerDir}...`);
+    const persistentBinds = buildPersistentBinds(config);
+    if (persistentBinds.length > 0) {
+        hostConfig.Binds = [...(hostConfig.Binds || []), ...persistentBinds];
+        onStep('DEPLOY', `Mounted persistent storage (${persistentBinds.length} volume${persistentBinds.length > 1 ? 's' : ''}).`);
     }
 
     if (dockerNetwork) {
@@ -247,6 +279,7 @@ module.exports = {
     CONTAINER_HEALTH_MAX_ATTEMPTS,
     CONTAINER_MAX_RESTARTS,
     STARTUP_STABILITY_MS,
+    buildPersistentBinds,
     buildAndRunContainer,
     inspectContainerState,
     waitForContainerStability,

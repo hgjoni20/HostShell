@@ -797,20 +797,22 @@ async function renameService(req, res, next) {
         };
 
         let nextDbStoragePath = null;
-        if (!isStatic && project.db_engine === 'sqlite' && project.db_storage_path) {
+        if (!isStatic) {
             const oldSqliteDir = resolveSafeSqliteServiceDir(oldName);
             const newSqliteDir = resolveSafeSqliteServiceDir(newName);
             await renameDirIfExists(oldSqliteDir, newSqliteDir);
 
-            const dbFileName = path.basename(project.db_storage_path);
-            nextDbStoragePath = path.join(newSqliteDir, dbFileName);
-            config.database = {
-                ...(config.database || {}),
-                engine: 'sqlite',
-                mountHostDir: newSqliteDir,
-                mountContainerDir: SQLITE_CONTAINER_DIR,
-                containerFilePath: `${SQLITE_CONTAINER_DIR}/${dbFileName}`
-            };
+            if (project.db_engine === 'sqlite' && project.db_storage_path) {
+                const dbFileName = path.basename(project.db_storage_path);
+                nextDbStoragePath = path.join(newSqliteDir, dbFileName);
+                config.database = {
+                    ...(config.database || {}),
+                    engine: 'sqlite',
+                    mountHostDir: newSqliteDir,
+                    mountContainerDir: SQLITE_CONTAINER_DIR,
+                    containerFilePath: `${SQLITE_CONTAINER_DIR}/${dbFileName}`
+                };
+            }
         }
 
         const nextUrl = buildPrimaryServiceUrl(newName, config.networking || {}, computePlan);
@@ -840,8 +842,8 @@ async function renameService(req, res, next) {
             previewUrl: `/preview/${newName}/`,
             caddyApplied: Boolean(caddyResult?.applied),
             updatedAt,
-            message: project.db_engine === 'sqlite'
-                ? `Renamed to "${newName}". Run Manual Deploy to re-attach the renamed SQLite volume.`
+            message: !isStatic
+                ? `Renamed to "${newName}". Run Manual Deploy to re-attach persistent storage.`
                 : `Project renamed from "${oldName}" to "${newName}".`
         });
     } catch (err) {
