@@ -35,10 +35,12 @@ const {
     deleteProjectByNameForUser
 } = require('../services/dbService');
 const {
+    IDENTIFIER_REGEX,
     SQLITE_CONTAINER_DIR,
     DRAFT_ID_REGEX,
     resolveSafeSqliteServiceDir,
     generateDraftCredentials,
+    buildManagedDbEnvVars,
     stageDatabaseSeedFile,
     provisionDatabaseFromDraft,
     removeSqliteServiceDir,
@@ -68,54 +70,117 @@ function resolveProvisionedDbIdentity(project, userId) {
         return null;
     }
 
-    try {
-        const draftRow = db.prepare(`
-            SELECT db_name, db_user
-            FROM db_drafts
-            WHERE service_name = ? AND user_id = ? AND engine = ?
-            ORDER BY created_at DESC
-            LIMIT 1
-        `).get(project.name, userId, engine);
+    let dbName = null;
+    let dbUser = null;
 
-        if (draftRow?.db_name) {
-            return {
-                dbName: draftRow.db_name,
-                dbUser: draftRow.db_user || null
-            };
+    if (project.db_storage_path && IDENTIFIER_REGEX.test(project.db_storage_path)) {
+        dbName = project.db_storage_path;
+    }
+
+    let cfgObj = null;
+    try {
+        cfgObj = JSON.parse(project.config_json || '{}');
+        if (!dbName && cfgObj?.database?.dbName && IDENTIFIER_REGEX.test(cfgObj.database.dbName)) {
+            dbName = cfgObj.database.dbName;
+        }
+        if (!dbUser && cfgObj?.database?.dbUser && IDENTIFIER_REGEX.test(cfgObj.database.dbUser)) {
+            dbUser = cfgObj.database.dbUser;
         }
     } catch (_) {}
 
-    // Fallback: parse connection URL from project env_json / config_json (in case consumed draft was purged after 24h)
-    const envCandidates = [];
+    if (!dbName || !dbUser) {
+        try {
+            const draftRow = db.prepare(`
+                SELECT db_name, db_user
+                FROM db_drafts
+                WHERE service_name = ? AND user_id = ? AND engine = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+            `).get(project.name, userId, engine);
+
+            if (draftRow?.db_name && !dbName) dbName = draftRow.db_name;
+            if (draftRow?.db_user && !dbUser) dbUser = draftRow.db_user;
+        } catch (_) {}
+    }
+
+    if (dbName && dbUser) {
+        return { dbName, dbUser };
+    }
+
+    // Fallback: parse connection URL or DB_NAME/DB_USER from project env_json / config_json
+    const envObjects = [];
     try {
         const envObj = JSON.parse(project.env_json || '{}');
-        if (envObj && typeof envObj === 'object') {
-            envCandidates.push(...Object.values(envObj));
-        }
+        if (envObj && typeof envObj === 'object') envObjects.push(envObj);
     } catch (_) {}
-
-    try {
-        const cfgObj = JSON.parse(project.config_json || '{}');
-        if (cfgObj?.environment && typeof cfgObj.environment === 'object') {
-            envCandidates.push(...Object.values(cfgObj.environment));
-        }
-    } catch (_) {}
+    if (cfgObj?.environment && typeof cfgObj.environment === 'object') {
+        envObjects.push(cfgObj.environment);
+    }
 
     const expectedProtocols = engine === 'postgres'
         ? new Set(['postgresql:', 'postgres:'])
         : new Set(['mysql:']);
 
-    for (const rawVal of envCandidates) {
-        if (typeof rawVal !== 'string') continue;
-        try {
-            const parsed = new URL(rawVal.trim());
-            if (!expectedProtocols.has(parsed.protocol)) continue;
-            const dbName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
-            const dbUser = parsed.username ? decodeURIComponent(parsed.username) : null;
-            if (dbName) {
-                return { dbName, dbUser };
+    for (const envObj of envObjects) {
+        if (!dbName) {
+            const directName = envObj.DB_NAME || envObj.PGDATABASE || envObj.MYSQL_DATABASE;
+            if (directName && IDENTIFIER_REGEX.test(String(directName).trim())) {
+                dbName = String(directName).trim();
             }
-        } catch (_) {}
+        }
+        if (!dbUser) {
+            const directUser = envObj.DB_USER || envObj.PGUSER || envObj.MYSQL_USER;
+            if (directUser && IDENTIFIER_REGEX.test(String(directUser).trim())) {
+                dbUser = String(directUser).trim();
+            }
+        }
+
+        for (const rawVal of Object.values(envObj)) {
+            if (typeof rawVal !== 'string') continue;
+            try {
+                const parsed = new URL(rawVal.trim());
+                if (!expectedProtocols.has(parsed.protocol)) continue;
+                const parsedName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+                const parsedUser = parsed.username ? decodeURIComponent(parsed.username) : null;
+                if (!dbName && parsedName && IDENTIFIER_REGEX.test(parsedName)) {
+                    dbName = parsedName;
+                }
+                if (!dbUser && parsedUser && IDENTIFIER_REGEX.test(parsedUser)) {
+                    dbUser = parsedUser;
+                }
+            } catch (_) {}
+        }
+    }
+
+    return dbName ? { dbName, dbUser } : null;
+}
+
+function buildRestoredDatabaseConfig(project, userId) {
+    if (!project?.db_engine) return null;
+
+    if (project.db_engine === 'sqlite' && project.db_storage_path) {
+        return {
+            engine: 'sqlite',
+            dbName: path.basename(project.db_storage_path, path.extname(project.db_storage_path)),
+            dbUser: null,
+            mountHostDir: path.dirname(project.db_storage_path),
+            mountContainerDir: SQLITE_CONTAINER_DIR,
+            containerFilePath: `${SQLITE_CONTAINER_DIR}/${path.basename(project.db_storage_path)}`,
+            importedSeedName: null
+        };
+    }
+
+    if (project.db_engine === 'postgres' || project.db_engine === 'mysql') {
+        const identity = resolveProvisionedDbIdentity(project, userId);
+        return {
+            engine: project.db_engine,
+            dbName: identity?.dbName || null,
+            dbUser: identity?.dbUser || null,
+            mountHostDir: null,
+            mountContainerDir: null,
+            containerFilePath: null,
+            importedSeedName: null
+        };
     }
 
     return null;
@@ -162,7 +227,8 @@ async function checkServiceNameAvailability(req, res, next) {
 async function previewDatabaseUrl(req, res, next) {
     try {
         const engine = String(req.body?.engine || '').trim().toLowerCase();
-        const creds = generateDraftCredentials(engine);
+        const rawServiceName = String(req.body?.serviceName || req.body?.name || '').trim().toLowerCase();
+        const creds = generateDraftCredentials(engine, rawServiceName || null);
         const draftId = `dbd_${crypto.randomBytes(12).toString('hex')}`;
         const ttlMs = Number(process.env.DB_DRAFT_TTL_MS || 60 * 60 * 1000);
         const expiresAtIso = new Date(Date.now() + ttlMs).toISOString();
@@ -182,6 +248,7 @@ async function previewDatabaseUrl(req, res, next) {
             success: true,
             draftId: draft.id,
             engine: draft.engine,
+            dbName: creds.dbName,
             connectionUrl: draft.connectionUrl,
             expiresAt: draft.expiresAt
         });
@@ -300,22 +367,33 @@ async function createOrDeployService(req, res, next) {
             const provisioned = await provisionDatabaseFromDraft(validDraft, serviceName);
             consumeDbDraft(validDraft.id, userId, serviceName);
 
+            // Auto-inject DATABASE_URL and standard DB_* / PG* / MYSQL_* vars if not explicitly overridden
+            const managedEnv = buildManagedDbEnvVars(validDraft);
+            config.environment = { ...(config.environment || {}) };
+            for (const [key, val] of Object.entries(managedEnv)) {
+                if (
+                    config.environment[key] === undefined ||
+                    String(config.environment[key]).trim() === ''
+                ) {
+                    config.environment[key] = val;
+                }
+            }
+
             config.database = {
                 engine: provisioned.engine,
+                dbName: provisioned.dbName,
+                dbUser: provisioned.dbUser || null,
                 mountHostDir: provisioned.hostDir,
                 mountContainerDir: provisioned.containerDir,
                 containerFilePath: provisioned.containerFilePath,
                 importedSeedName: provisioned.importedSeedName || null
             };
-        } else if (existingOwned?.db_engine === 'sqlite' && existingOwned?.db_storage_path) {
-            // Preserve existing SQLite volume mount across redeploys
-            config.database = {
-                engine: 'sqlite',
-                mountHostDir: path.dirname(existingOwned.db_storage_path),
-                mountContainerDir: SQLITE_CONTAINER_DIR,
-                containerFilePath: `${SQLITE_CONTAINER_DIR}/${path.basename(existingOwned.db_storage_path)}`,
-                importedSeedName: null
-            };
+        } else if (existingOwned && computePlan !== 'static') {
+            // Preserve existing SQLite mounts AND Postgres/MySQL network identity across redeploys
+            const restoredDb = buildRestoredDatabaseConfig(existingOwned, userId);
+            if (restoredDb) {
+                config.database = restoredDb;
+            }
         }
 
         const url = buildPrimaryServiceUrl(serviceName, config.networking, computePlan);
@@ -348,9 +426,13 @@ async function createOrDeployService(req, res, next) {
         );
 
         if (validDraft) {
-            const storagePath = config.database?.mountHostDir && config.database?.containerFilePath
-                ? path.join(config.database.mountHostDir, path.basename(config.database.containerFilePath))
-                : null;
+            let storagePath = null;
+            if (validDraft.engine === 'sqlite' && config.database?.mountHostDir && config.database?.containerFilePath) {
+                storagePath = path.join(config.database.mountHostDir, path.basename(config.database.containerFilePath));
+            } else if (validDraft.engine === 'postgres' || validDraft.engine === 'mysql') {
+                // Store exact database name so backups, redeploys, renames, and deletes never lose track of it
+                storagePath = validDraft.db_name;
+            }
             updateProjectDatabaseInfo(serviceName, validDraft.engine, storagePath);
         }
 
@@ -454,14 +536,11 @@ async function redeployService(req, res, next) {
 
         config.environment = envObj;
 
-        if (!isStatic && project.db_engine === 'sqlite' && project.db_storage_path) {
-            config.database = {
-                engine: 'sqlite',
-                mountHostDir: path.dirname(project.db_storage_path),
-                mountContainerDir: SQLITE_CONTAINER_DIR,
-                containerFilePath: `${SQLITE_CONTAINER_DIR}/${path.basename(project.db_storage_path)}`,
-                importedSeedName: null
-            };
+        if (!isStatic) {
+            const restoredDb = buildRestoredDatabaseConfig(project, req.user.id);
+            if (restoredDb) {
+                config.database = restoredDb;
+            }
         }
 
         const repoError = config.build.repoUrl ? null : 'Repository URL is missing for this service.';

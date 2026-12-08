@@ -2,10 +2,16 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const { pipeline } = require('stream/promises');
 const Database = require('better-sqlite3');
 const {
+    IDENTIFIER_REGEX,
     SQLITE_DATA_DIR,
+    getPostgresAdminConfig,
+    getMysqlAdminConfig,
+    runWithPgPass,
+    runWithMysqlDefaultsFile,
     applySqliteOwnershipAndModes
 } = require('./dbProvisionService');
 
@@ -31,10 +37,25 @@ const CLIENT_BACKUP_HOUR =
         ? parsedBackupHour
         : 3; // 03:00
 
+const parsedDumpTimeout = Number(process.env.CLIENT_SQL_DUMP_TIMEOUT_MS);
+const SQL_DUMP_TIMEOUT_MS =
+    Number.isFinite(parsedDumpTimeout) && parsedDumpTimeout >= 5000
+        ? Math.floor(parsedDumpTimeout)
+        : 120000; // 2 min per database
+
 const SQLITE_EXTS = new Set(['.db', '.sqlite', '.sqlite3']);
 const SERVICE_SLUG_REGEX = /^[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?$/;
 const DATE_FOLDER_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const SQLITE_MAGIC_HEADER = 'SQLite format 3\0';
+const SYSTEM_DB_NAMES = new Set([
+    'postgres',
+    'template0',
+    'template1',
+    'mysql',
+    'information_schema',
+    'performance_schema',
+    'sys'
+]);
 
 let isBackupRunning = false;
 let schedulerTimer = null;
@@ -219,6 +240,247 @@ async function backupSingleSqliteFile(srcFilePath, destGzPath) {
     }
 }
 
+function isSafeBackupDbName(dbName) {
+    return (
+        typeof dbName === 'string' &&
+        IDENTIFIER_REGEX.test(dbName) &&
+        !SYSTEM_DB_NAMES.has(dbName.toLowerCase())
+    );
+}
+
+function resolveManagedSqlDbName(projectRow, dbConn) {
+    const engine = projectRow?.db_engine;
+    if (engine !== 'postgres' && engine !== 'mysql') return null;
+
+    if (isSafeBackupDbName(projectRow.db_storage_path)) {
+        return projectRow.db_storage_path;
+    }
+
+    let cfgObj = null;
+    try {
+        cfgObj = JSON.parse(projectRow.config_json || '{}');
+        if (isSafeBackupDbName(cfgObj?.database?.dbName)) {
+            return cfgObj.database.dbName;
+        }
+    } catch (_) {}
+
+    if (dbConn) {
+        try {
+            const draftRow = dbConn.prepare(`
+                SELECT db_name
+                FROM db_drafts
+                WHERE service_name = ? AND engine = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+            `).get(projectRow.name, engine);
+            if (isSafeBackupDbName(draftRow?.db_name)) {
+                return draftRow.db_name;
+            }
+        } catch (_) {}
+    }
+
+    const envObjects = [];
+    try {
+        const envObj = JSON.parse(projectRow.env_json || '{}');
+        if (envObj && typeof envObj === 'object') envObjects.push(envObj);
+    } catch (_) {}
+    if (cfgObj?.environment && typeof cfgObj.environment === 'object') {
+        envObjects.push(cfgObj.environment);
+    }
+
+    const expectedProtocols = engine === 'postgres'
+        ? new Set(['postgresql:', 'postgres:'])
+        : new Set(['mysql:']);
+
+    for (const envObj of envObjects) {
+        const directName = envObj.DB_NAME || envObj.PGDATABASE || envObj.MYSQL_DATABASE;
+        if (isSafeBackupDbName(String(directName || '').trim())) {
+            return String(directName).trim();
+        }
+        for (const rawVal of Object.values(envObj)) {
+            if (typeof rawVal !== 'string') continue;
+            try {
+                const parsed = new URL(rawVal.trim());
+                if (!expectedProtocols.has(parsed.protocol)) continue;
+                const parsedName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+                if (isSafeBackupDbName(parsedName)) {
+                    return parsedName;
+                }
+            } catch (_) {}
+        }
+    }
+
+    return null;
+}
+
+function getManagedSqlProjectsFromDb() {
+    try {
+        const { db } = require('./dbService');
+        const rows = db.prepare(`
+            SELECT name, db_engine, db_storage_path, env_json, config_json
+            FROM projects
+            WHERE db_engine IN ('postgres', 'mysql')
+            ORDER BY name ASC
+        `).all();
+
+        const results = [];
+        for (const row of rows) {
+            if (!SERVICE_SLUG_REGEX.test(String(row.name || ''))) continue;
+            const dbName = resolveManagedSqlDbName(row, db);
+            if (dbName) {
+                results.push({
+                    projectName: row.name,
+                    engine: row.db_engine,
+                    dbName
+                });
+            }
+        }
+        return results;
+    } catch (_) {
+        return [];
+    }
+}
+
+async function runDockerDumpToGzipAtomic(dockerArgs, destGzPath, label, timeoutMs = SQL_DUMP_TIMEOUT_MS) {
+    const destDir = path.dirname(destGzPath);
+    fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(destDir, 0o700);
+
+    const tmpGzPath = `${destGzPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+
+    return new Promise((resolve, reject) => {
+        const child = spawn('docker', dockerArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+        const gzip = zlib.createGzip({ level: 6 });
+        const outStream = fs.createWriteStream(tmpGzPath, { mode: 0o600 });
+
+        let stderr = '';
+        let rawBytes = 0;
+        let timedOut = false;
+        let settled = false;
+
+        const fail = async (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try { child.kill('SIGKILL'); } catch (_) {}
+            try { outStream.destroy(); } catch (_) {}
+            await fs.promises.rm(tmpGzPath, { force: true }).catch(() => {});
+            reject(err);
+        };
+
+        const timer = setTimeout(() => {
+            timedOut = true;
+            fail(new Error(`${label} dump timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+
+        child.stdout.on('data', (chunk) => {
+            rawBytes += chunk.length;
+        });
+
+        child.stderr.on('data', (chunk) => {
+            if (stderr.length < 4096) {
+                stderr += chunk.toString('utf8');
+            }
+        });
+
+        child.on('error', (err) => {
+            fail(new Error(`Failed to start ${label} dump: ${err.message}`));
+        });
+
+        const pipePromise = pipeline(child.stdout, gzip, outStream);
+
+        const exitPromise = new Promise((resExit) => {
+            child.on('close', (code) => resExit(code));
+        });
+
+        Promise.all([pipePromise, exitPromise])
+            .then(async ([, code]) => {
+                if (settled) return;
+                clearTimeout(timer);
+
+                if (timedOut) {
+                    return fail(new Error(`${label} dump timed out after ${timeoutMs}ms.`));
+                }
+                if (code !== 0) {
+                    const detail = stderr.trim() || `exit code ${code}`;
+                    return fail(new Error(`${label} dump failed: ${detail}`));
+                }
+                if (rawBytes === 0) {
+                    return fail(new Error(`${label} dump produced empty output.`));
+                }
+
+                await fs.promises.chmod(tmpGzPath, 0o600);
+                await fs.promises.rename(tmpGzPath, destGzPath);
+                const finalStat = await fs.promises.stat(destGzPath);
+                settled = true;
+                resolve({ sizeBytes: finalStat.size, rawBytes });
+            })
+            .catch((err) => {
+                fail(new Error(`${label} dump stream error: ${err.message}`));
+            });
+    });
+}
+
+async function backupSinglePostgresDatabase(dbName, destGzPath, timeoutMs = SQL_DUMP_TIMEOUT_MS) {
+    if (!isSafeBackupDbName(dbName)) {
+        throw new Error(`Unsafe or system PostgreSQL database name rejected: "${dbName}".`);
+    }
+
+    const { container, adminUser, adminPassword } = getPostgresAdminConfig();
+
+    return runWithPgPass(container, adminPassword, (adminPassFile) =>
+        runDockerDumpToGzipAtomic(
+            [
+                'exec',
+                '-e',
+                `PGPASSFILE=${adminPassFile}`,
+                container,
+                'pg_dump',
+                '-w',
+                '-U',
+                adminUser,
+                '--format=plain',
+                '--no-owner',
+                '--no-privileges',
+                '--clean',
+                '--if-exists',
+                dbName
+            ],
+            destGzPath,
+            `PostgreSQL(${dbName})`,
+            timeoutMs
+        )
+    );
+}
+
+async function backupSingleMysqlDatabase(dbName, destGzPath, timeoutMs = SQL_DUMP_TIMEOUT_MS) {
+    if (!isSafeBackupDbName(dbName)) {
+        throw new Error(`Unsafe or system MySQL database name rejected: "${dbName}".`);
+    }
+
+    const { container, adminUser, adminPassword } = getMysqlAdminConfig();
+
+    return runWithMysqlDefaultsFile(container, adminUser, adminPassword, (cnfFile) =>
+        runDockerDumpToGzipAtomic(
+            [
+                'exec',
+                container,
+                'mysqldump',
+                `--defaults-extra-file=${cnfFile}`,
+                '--single-transaction',
+                '--quick',
+                '--routines',
+                '--triggers',
+                '--no-tablespaces',
+                dbName
+            ],
+            destGzPath,
+            `MySQL(${dbName})`,
+            timeoutMs
+        )
+    );
+}
+
 function pruneOldProjectBackups(projectBackupDir, retentionDays, referenceDate = new Date()) {
     if (!fs.existsSync(projectBackupDir)) return [];
 
@@ -329,35 +591,41 @@ async function runClientBackupsNow(options = {}) {
         fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
         fs.chmodSync(backupDir, 0o700);
 
-        if (!fs.existsSync(sourceDir)) {
-            return {
-                skipped: false,
-                dateKey,
-                projectsProcessed: 0,
-                filesBackedUp: 0,
-                prunedFolders: 0,
-                errors: []
-            };
-        }
+        const sqliteProjectNames = fs.existsSync(sourceDir)
+            ? fs.readdirSync(sourceDir, { withFileTypes: true })
+                .filter((e) => {
+                    if (!e.isDirectory()) return false;
+                    if (e.name.startsWith('_') || e.name.startsWith('.')) return false;
+                    return SERVICE_SLUG_REGEX.test(e.name);
+                })
+                .map((e) => e.name)
+                .sort()
+            : [];
 
-        const dirEntries = fs.readdirSync(sourceDir, { withFileTypes: true });
-        const projectNames = dirEntries
-            .filter((e) => {
-                if (!e.isDirectory()) return false;
-                if (e.name.startsWith('_') || e.name.startsWith('.')) return false;
-                return SERVICE_SLUG_REGEX.test(e.name);
-            })
-            .map((e) => e.name)
-            .sort();
+        const managedSqlProjects = Array.isArray(options.managedSqlProjects)
+            ? options.managedSqlProjects
+            : (options.includeManagedSql === false ? [] : getManagedSqlProjectsFromDb());
 
-        const activeProjectSet = new Set(projectNames);
-        let projectsProcessed = 0;
-        let filesBackedUp = 0;
+        const activeProjectSet = new Set([
+            ...sqliteProjectNames,
+            ...managedSqlProjects.map((p) => p.projectName)
+        ]);
+
+        const projectState = new Map();
+        const getOrInitState = (projectName) => {
+            if (!projectState.has(projectName)) {
+                projectState.set(projectName, { hadError: false, backedUp: 0 });
+            }
+            return projectState.get(projectName);
+        };
+
+        let sqliteFilesBackedUp = 0;
+        let sqlDumpsBackedUp = 0;
         let prunedFolders = 0;
         const errors = [];
 
-        // Sequential loop: keeps disk I/O and CPU steady even with large DBs
-        for (const projectName of projectNames) {
+        // Phase 1: SQLite databases (online snapshot + gzip)
+        for (const projectName of sqliteProjectNames) {
             const projectSourceDir = path.join(sourceDir, projectName);
             const sqliteFiles = collectSqliteFiles(projectSourceDir);
 
@@ -365,31 +633,65 @@ async function runClientBackupsNow(options = {}) {
                 continue;
             }
 
-            projectsProcessed++;
-            const projectBackupDir = path.join(backupDir, projectName);
-            const dayBackupDir = path.join(projectBackupDir, dateKey);
-            let projectHadError = false;
+            const state = getOrInitState(projectName);
+            const dayBackupDir = path.join(backupDir, projectName, dateKey);
 
             for (const file of sqliteFiles) {
                 const destGzPath = path.join(dayBackupDir, ...file.relPath.split('/')) + '.gz';
                 try {
                     await backupSingleSqliteFile(file.fullPath, destGzPath);
-                    filesBackedUp++;
+                    sqliteFilesBackedUp++;
+                    state.backedUp++;
                 } catch (err) {
-                    projectHadError = true;
+                    state.hadError = true;
                     errors.push({
                         project: projectName,
+                        engine: 'sqlite',
                         file: file.relPath,
                         error: err.message
                     });
                     log.error(
-                        `[CLIENT-BACKUP] Failed for "${projectName}/${file.relPath}": ${err.message}`
+                        `[CLIENT-BACKUP] SQLite backup failed for "${projectName}/${file.relPath}": ${err.message}`
                     );
                 }
             }
+        }
 
-            // Only prune old backups for this project if today's backup completed cleanly
-            if (!projectHadError) {
+        // Phase 2: Managed PostgreSQL & MySQL databases (pg_dump / mysqldump + gzip)
+        for (const target of managedSqlProjects) {
+            const { projectName, engine, dbName } = target;
+            const state = getOrInitState(projectName);
+            const dayBackupDir = path.join(backupDir, projectName, dateKey);
+            const destGzPath = path.join(dayBackupDir, `${dbName}.sql.gz`);
+
+            try {
+                if (engine === 'postgres') {
+                    await backupSinglePostgresDatabase(dbName, destGzPath);
+                } else if (engine === 'mysql') {
+                    await backupSingleMysqlDatabase(dbName, destGzPath);
+                } else {
+                    continue;
+                }
+                sqlDumpsBackedUp++;
+                state.backedUp++;
+            } catch (err) {
+                state.hadError = true;
+                errors.push({
+                    project: projectName,
+                    engine,
+                    file: `${dbName}.sql.gz`,
+                    error: err.message
+                });
+                log.error(
+                    `[CLIENT-BACKUP] ${engine.toUpperCase()} backup failed for "${projectName}/${dbName}": ${err.message}`
+                );
+            }
+        }
+
+        // Only prune old backups for a project if all of today's backups for that project completed cleanly
+        for (const [projectName, state] of projectState.entries()) {
+            if (!state.hadError && state.backedUp > 0) {
+                const projectBackupDir = path.join(backupDir, projectName);
                 const removed = pruneOldProjectBackups(projectBackupDir, retentionDays, now);
                 prunedFolders += removed.length;
             }
@@ -397,8 +699,11 @@ async function runClientBackupsNow(options = {}) {
 
         pruneExpiredOrphanBackupDirs(backupDir, activeProjectSet, retentionDays, now);
 
+        const projectsProcessed = projectState.size;
+        const filesBackedUp = sqliteFilesBackedUp + sqlDumpsBackedUp;
+
         log.log(
-            `[CLIENT-BACKUP] Completed (${dateKey}): projects=${projectsProcessed}, files=${filesBackedUp}, pruned=${prunedFolders}, errors=${errors.length}`
+            `[CLIENT-BACKUP] Completed (${dateKey}): projects=${projectsProcessed}, files=${filesBackedUp} (sqlite=${sqliteFilesBackedUp}, sql=${sqlDumpsBackedUp}), pruned=${prunedFolders}, errors=${errors.length}`
         );
 
         return {
@@ -406,6 +711,8 @@ async function runClientBackupsNow(options = {}) {
             dateKey,
             projectsProcessed,
             filesBackedUp,
+            sqliteFilesBackedUp,
+            sqlDumpsBackedUp,
             prunedFolders,
             errors
         };
@@ -439,7 +746,7 @@ function startClientBackupScheduler(options = {}) {
         const delayMs = msUntilNextRun(targetHour);
         const nextDate = new Date(Date.now() + delayMs);
         log.log(
-            `[CLIENT-BACKUP] Next daily client SQLite backup scheduled at ${nextDate.toISOString()} (retention: ${CLIENT_BACKUP_RETENTION_DAYS} days).`
+            `[CLIENT-BACKUP] Next daily client database backup scheduled at ${nextDate.toISOString()} (retention: ${CLIENT_BACKUP_RETENTION_DAYS} days).`
         );
 
         schedulerTimer = setTimeout(async () => {
@@ -479,6 +786,8 @@ module.exports = {
     getFreeDiskPercent,
     collectSqliteFiles,
     backupSingleSqliteFile,
+    backupSinglePostgresDatabase,
+    backupSingleMysqlDatabase,
     pruneOldProjectBackups,
     runClientBackupsNow,
     startClientBackupScheduler,
