@@ -27,6 +27,7 @@
                         <button type="button" id="dropdownNewProjectBtn" class="dropdown-item" role="menuitem">New Project</button>
                         <button type="button" id="dropdownSignOutBtn" class="dropdown-item dropdown-item-danger" role="menuitem">Sign Out</button>
                     </div>
+                </div>
                 <span class="status-pill hidden" id="engineStatusPill">
                     <span class="dot"></span>
                     <span id="engineStatusText">Checking Engine...</span>
@@ -321,21 +322,21 @@
                 <!-- 4. ENVIRONMENT & SECRETS (Container workloads only) -->
                 <section id="environment" class="panel">
                     <div class="panel-header">
-                        <h2>Environment &amp; Secrets</h2>
-                        <p class="panel-subtitle">Provision a database and inject runtime variables securely into the workload</p>
+                        <h2>Database &amp; Environment</h2>
+                        <p class="panel-subtitle">Select your managed database engine and inject runtime variables securely</p>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="dbEngineSelect">Provision Database <span class="tag-optional">Optional</span></label>
-                            <p>Select PostgreSQL, MySQL, or embedded SQLite to generate an isolated connection string/path, and optionally attach an existing database or SQL dump file.</p>
+                            <label for="dbEngineSelect">Database Engine</label>
+                            <p>Required for containerized apps. HostShell provisions an isolated database, auto-injects connection environment variables, and backs it up daily.</p>
                         </div>
                         <div class="setting-control">
-                            <select id="dbEngineSelect" name="dbEngineSelect">
-                                <option value="" selected>None</option>
-                                <option value="postgres">PostgreSQL (Managed on paas-net)</option>
-                                <option value="mysql">MySQL (Managed on paas-net)</option>
-                                <option value="sqlite">SQLite (Mounted inside Container)</option>
+                            <select id="dbEngineSelect" name="dbEngineSelect" required>
+                                <option value="" disabled selected>Select a database engine (Required)...</option>
+                                <option value="sqlite">SQLite — Persistent File Volume (/data)</option>
+                                <option value="postgres">PostgreSQL — Managed Server (paas-net)</option>
+                                <option value="mysql">MySQL — Managed Server (paas-net)</option>
                             </select>
 
                             <div id="dbPreviewBox" class="hidden" style="margin-top:0.6rem;display:none;flex-direction:column;gap:0.55rem;">
@@ -343,6 +344,8 @@
                                     <input type="text" id="dbConnectionUrlPreview" readonly placeholder="Generating connection string...">
                                     <button type="button" id="copyDbUrlBtn" class="btn-secondary">Copy</button>
                                 </div>
+
+                                <div id="dbEnvNotice" class="hint hidden" style="padding:0.55rem 0.7rem;border:1px solid rgba(255,255,255,0.12);border-radius:6px;background:rgba(255,255,255,0.03);line-height:1.45;"></div>
 
                                 <div id="dbSeedUploadRow" style="display:flex;flex-wrap:wrap;gap:0.45rem;align-items:center;">
                                     <label for="dbSeedFileInput" class="btn-secondary" style="cursor:pointer;margin:0;">
@@ -412,7 +415,6 @@
                     <button type="submit" id="submitDeployBtn" class="btn-primary">Deploy Workload</button>
                 </div>
             </form>
-            
         </main>
 
         <aside class="right-nav">
@@ -420,7 +422,7 @@
                 <a href="#identity" class="nav-link active">Identity &amp; Tier</a>
                 <a href="#source" class="nav-link">Source &amp; Build</a>
                 <a href="#runtime" class="nav-link" id="nav-runtime">Runtime</a>
-                <a href="#environment" class="nav-link" id="nav-environment">Environment</a>
+                <a href="#environment" class="nav-link" id="nav-environment">Database &amp; Env</a>
                 <a href="#routing" class="nav-link">Routing</a>
             </nav>
         </aside>
@@ -564,11 +566,6 @@
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label>Maintenance Mode (HTTP 503)</label>
-                            <p>Pause incoming traffic with a clean 503 Maintenance page without deleting your container.</p>
-                        </div>
-                        <div class="setting-row">
-                        <div class="setting-info">
                             <label for="editProjectNameInput">Project Name</label>
                             <p>Unique lowercase identifier used for preview URLs, subdomain routing, and container naming (2–50 chars).</p>
                         </div>
@@ -581,6 +578,12 @@
                             <span class="field-error" id="err-editProjectName"></span>
                         </div>
                     </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Maintenance Mode (HTTP 503)</label>
+                            <p>Pause incoming traffic with a clean 503 Maintenance page without deleting your container.</p>
+                        </div>
                         <div class="setting-control toggle-wrapper">
                             <label class="switch">
                                 <input type="checkbox" id="detailMaintenanceToggle">
