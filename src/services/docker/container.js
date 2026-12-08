@@ -9,14 +9,20 @@ const {
 const { generateDockerfile, runDockerBuild } = require('./builder');
 const { PRUNE_ON_DEPLOY, pruneDockerArtifacts, removeServiceImage } = require('./cleanup');
 
-const CONTAINER_MAX_RESTARTS = Math.max(
-    1,
-    Number(process.env.CONTAINER_MAX_RESTARTS || 5)
+const parsedMaxAttempts = Number(
+    process.env.CONTAINER_HEALTH_MAX_ATTEMPTS ?? process.env.CONTAINER_MAX_RESTARTS
 );
-const STARTUP_STABILITY_MS = Math.max(
-    0,
-    Number(process.env.CONTAINER_STARTUP_STABILITY_MS || 2500)
-);
+const CONTAINER_HEALTH_MAX_ATTEMPTS =
+    Number.isFinite(parsedMaxAttempts) && parsedMaxAttempts >= 1
+        ? Math.floor(parsedMaxAttempts)
+        : 5;
+const CONTAINER_MAX_RESTARTS = CONTAINER_HEALTH_MAX_ATTEMPTS;
+
+const parsedStabilityMs = Number(process.env.CONTAINER_STARTUP_STABILITY_MS);
+const STARTUP_STABILITY_MS =
+    Number.isFinite(parsedStabilityMs) && parsedStabilityMs >= 0
+        ? Math.floor(parsedStabilityMs)
+        : 2000;
 
 async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) {
     const onStep = callbacks.onStep || (() => {});
@@ -84,10 +90,7 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
         PortBindings: {
             [internalPortStr]: [{ HostIp: '127.0.0.1', HostPort: String(hostPort) }]
         },
-        RestartPolicy: {
-            Name: 'on-failure',
-            MaximumRetryCount: CONTAINER_MAX_RESTARTS
-        },
+        RestartPolicy: { Name: 'no' },
         Memory: plan.memoryBytes,
         MemorySwap: plan.memoryBytes,
         NanoCpus: plan.nanoCpus,
@@ -175,8 +178,11 @@ async function stopContainer(serviceName) {
 }
 
 async function waitForContainerStability(serviceName, options = {}) {
-    const stabilityMs = options.stabilityMs ?? STARTUP_STABILITY_MS;
-    const pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 500);
+    const stabilityMs =
+        Number.isFinite(Number(options.stabilityMs)) && Number(options.stabilityMs) >= 0
+            ? Number(options.stabilityMs)
+            : STARTUP_STABILITY_MS;
+    const pollIntervalMs = Math.max(50, Number(options.pollIntervalMs) || 500);
     const inspectFn = options.inspectFn || inspectContainerState;
     const stopFn = options.stopFn || stopContainer;
 
@@ -238,6 +244,7 @@ async function removeContainer(serviceName) {
 }
 
 module.exports = {
+    CONTAINER_HEALTH_MAX_ATTEMPTS,
     CONTAINER_MAX_RESTARTS,
     STARTUP_STABILITY_MS,
     buildAndRunContainer,

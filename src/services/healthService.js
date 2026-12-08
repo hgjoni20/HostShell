@@ -3,8 +3,7 @@ const {
     docker,
     inspectContainerState,
     stopContainer,
-    checkDockerHealth,
-    CONTAINER_MAX_RESTARTS
+    checkDockerHealth
 } = require('./dockerService');
 const { resolveSafeStaticDir } = require('./caddyService');
 const { getAllProjects, updateProjectStatus } = require('./dbService');
@@ -14,11 +13,6 @@ let isChecking = false;
 async function verifyAllContainers() {
     if (isChecking) return [];
     isChecking = true;
-
-    const maxRestarts = Math.max(
-        1,
-        Number(CONTAINER_MAX_RESTARTS || process.env.CONTAINER_MAX_RESTARTS || 5)
-    );
 
     try {
         const dockerStatus = await checkDockerHealth();
@@ -74,7 +68,6 @@ async function verifyAllContainers() {
             let nextError;
 
             const restartCount = Number(state.restartCount || 0);
-            const exceededRestarts = restartCount >= maxRestarts;
             const crashedExit =
                 !state.running &&
                 !state.restarting &&
@@ -84,19 +77,16 @@ async function verifyAllContainers() {
                 newStatus = 'maintenance';
             } else if (!state.exists) {
                 newStatus = proj.status === 'failed' ? 'failed' : 'missing';
-            } else if (state.restarting && (exceededRestarts || proj.status === 'failed')) {
-                // Circuit breaker: stop runaway restart loops (including legacy unless-stopped containers)
+            } else if (state.restarting) {
+                // Stop any uncontrolled restart loop (including legacy unless-stopped containers)
                 await stopContainer(name).catch(() => {});
                 newStatus = 'failed';
-                nextError = `[HEALTH] Crash loop detected (${restartCount} restarts, exitCode=${state.exitCode ?? 'unknown'}). Container stopped automatically.`;
-            } else if (state.restarting) {
-                // Still within Docker's bounded retry window; do not mark live or force-start
-                newStatus = proj.status;
+                nextError = `[HEALTH] Uncontrolled restart loop detected (restarts=${restartCount}, exitCode=${state.exitCode ?? 'unknown'}). Container stopped automatically.`;
             } else if (crashedExit) {
                 newStatus = 'failed';
                 nextError = state.oomKilled
                     ? '[HEALTH] Container terminated by OOM killer (memory limit exceeded).'
-                    : `[HEALTH] Container exited unexpectedly (exitCode=${state.exitCode}, restarts=${restartCount}).`;
+                    : `[HEALTH] Container exited unexpectedly (exitCode=${state.exitCode}).`;
             } else if (state.running) {
                 newStatus = 'live';
                 if (proj.status !== 'live') {

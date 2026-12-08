@@ -1,7 +1,12 @@
 const { docker, checkDockerHealth } = require('./docker/client');
 const {
+    CONTAINER_HEALTH_MAX_ATTEMPTS,
+    CONTAINER_MAX_RESTARTS,
+    STARTUP_STABILITY_MS,
     buildAndRunContainer,
     inspectContainerState,
+    waitForContainerStability,
+    stopContainer,
     restartContainer,
     renameContainer,
     removeContainer
@@ -16,8 +21,13 @@ const {
 module.exports = {
     docker,
     checkDockerHealth,
+    CONTAINER_HEALTH_MAX_ATTEMPTS,
+    CONTAINER_MAX_RESTARTS,
+    STARTUP_STABILITY_MS,
     buildAndRunContainer,
     inspectContainerState,
+    waitForContainerStability,
+    stopContainer,
     restartContainer,
     renameContainer,
     removeContainer,
