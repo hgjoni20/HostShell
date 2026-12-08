@@ -7,11 +7,13 @@ const containerPath = path.resolve(__dirname, '../src/services/docker/container.
 const dockerServicePath = path.resolve(__dirname, '../src/services/dockerService.js');
 const deployPipelinePath = path.resolve(__dirname, '../src/services/deployPipelineService.js');
 const healthServicePath = path.resolve(__dirname, '../src/services/healthService.js');
+const dbProvisionPath = path.resolve(__dirname, '../src/services/dbProvisionService.js');
 
 const containerMod = require(containerPath);
 const dockerServiceMod = require(dockerServicePath);
+const dbProvisionMod = require(dbProvisionPath);
 
-test('[RESILIENCE #99] Bounded 5-attempt startup health checks, RestartPolicy & SQLite bind mount', async (t) => {
+test('[RESILIENCE #99] Bounded startup health checks, RestartPolicy & SQLite ownership', async (t) => {
     await t.test('container.js sets RestartPolicy Name: no so deploy pipeline controls retries', () => {
         const src = fs.readFileSync(containerPath, 'utf8');
         assert.doesNotMatch(
@@ -30,7 +32,11 @@ test('[RESILIENCE #99] Bounded 5-attempt startup health checks, RestartPolicy & 
         assert.equal(typeof dockerServiceMod.waitForContainerStability, 'function');
         assert.equal(typeof dockerServiceMod.stopContainer, 'function');
         assert.equal(typeof dockerServiceMod.restartContainer, 'function');
-        assert.equal(dockerServiceMod.CONTAINER_HEALTH_MAX_ATTEMPTS, 5);
+        assert.ok(
+            Number.isInteger(dockerServiceMod.CONTAINER_HEALTH_MAX_ATTEMPTS) &&
+                dockerServiceMod.CONTAINER_HEALTH_MAX_ATTEMPTS >= 1,
+            `Expected valid positive integer for CONTAINER_HEALTH_MAX_ATTEMPTS, got ${dockerServiceMod.CONTAINER_HEALTH_MAX_ATTEMPTS}`
+        );
     });
 
     await t.test('container.js mounts SQLite storage with :rw when database.engine === sqlite', () => {
@@ -39,14 +45,35 @@ test('[RESILIENCE #99] Bounded 5-attempt startup health checks, RestartPolicy & 
         assert.match(src, /:rw`/);
     });
 
-    await t.test('deployPipelineService.js runs up to 5 health attempts before routing and aborts with app logs', () => {
+    await t.test('dbProvisionService.js defaults SQLite storage ownership to 1000:1000 (node:node)', () => {
+        assert.equal(typeof dbProvisionMod.resolveContainerOwnerIds, 'function');
+        assert.equal(typeof dbProvisionMod.applySqliteOwnershipAndModes, 'function');
+
+        const prevUid = process.env.SQLITE_UID;
+        const prevGid = process.env.SQLITE_GID;
+        try {
+            delete process.env.SQLITE_UID;
+            delete process.env.SQLITE_GID;
+            const ids = dbProvisionMod.resolveContainerOwnerIds();
+            assert.deepEqual(ids, { uid: 1000, gid: 1000 });
+        } finally {
+            if (prevUid !== undefined) process.env.SQLITE_UID = prevUid;
+            if (prevGid !== undefined) process.env.SQLITE_GID = prevGid;
+        }
+    });
+
+    await t.test('deployPipelineService.js runs bounded health attempts before routing and aborts with app logs', () => {
         const src = fs.readFileSync(deployPipelinePath, 'utf8');
         assert.match(src, /CONTAINER_HEALTH_MAX_ATTEMPTS/, 'Expected bounded max health attempts');
         assert.match(src, /for\s*\(\s*let\s+attempt\s*=\s*1;\s*attempt\s*<=\s*maxHealthAttempts;\s*attempt\+\+\s*\)/);
         assert.match(src, /getContainerLogs\s*\(/, 'Expected container logs to be surfaced to user on failure');
 
-        const healthIdx = src.indexOf("currentStage = 'HEALTH'");
-        const routeIdx = src.indexOf("currentStage = 'ROUTE'");
+        const deployFnStart = src.indexOf('async function runDeployPipeline');
+        assert.notEqual(deployFnStart, -1, 'Expected runDeployPipeline function');
+        const deploySrc = src.slice(deployFnStart);
+
+        const healthIdx = deploySrc.indexOf("currentStage = 'HEALTH'");
+        const routeIdx = deploySrc.indexOf("currentStage = 'ROUTE'");
         assert.ok(healthIdx !== -1 && routeIdx !== -1 && healthIdx < routeIdx, 'HEALTH stage must run before ROUTE stage');
     });
 

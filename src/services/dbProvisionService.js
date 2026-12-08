@@ -11,6 +11,9 @@ const IDENTIFIER_REGEX = /^[a-z][a-z0-9_]{1,62}$/;
 const SERVICE_SLUG_REGEX = /^[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?$/;
 const DRAFT_ID_REGEX = /^dbd_[a-f0-9]{24}$/;
 
+const DEFAULT_CONTAINER_UID = 1000;
+const DEFAULT_CONTAINER_GID = 1000;
+
 const SQLITE_DATA_DIR = path.resolve(
     process.env.SQLITE_DATA_DIR || path.resolve(__dirname, '../../data/service-dbs')
 );
@@ -51,30 +54,59 @@ function escapeSqlLiteral(val) {
 }
 
 function resolveContainerOwnerIds() {
-    const defaultUid = typeof process.getuid === 'function' ? process.getuid() : 0;
-    const defaultGid = typeof process.getgid === 'function' ? process.getgid() : 0;
-    const uid = Number(process.env.SQLITE_UID ?? defaultUid);
-    const gid = Number(process.env.SQLITE_GID ?? defaultGid);
+    const rawUid = process.env.SQLITE_UID;
+    const rawGid = process.env.SQLITE_GID;
+    const uid = rawUid !== undefined && String(rawUid).trim() !== ''
+        ? Number(rawUid)
+        : DEFAULT_CONTAINER_UID;
+    const gid = rawGid !== undefined && String(rawGid).trim() !== ''
+        ? Number(rawGid)
+        : DEFAULT_CONTAINER_GID;
+
     return {
-        uid: Number.isInteger(uid) && uid >= 0 ? uid : defaultUid,
-        gid: Number.isInteger(gid) && gid >= 0 ? gid : defaultGid
+        uid: Number.isInteger(uid) && uid >= 0 ? uid : DEFAULT_CONTAINER_UID,
+        gid: Number.isInteger(gid) && gid >= 0 ? gid : DEFAULT_CONTAINER_GID
     };
 }
 
 function applySqliteOwnershipAndModes(hostDir, hostFilePath) {
+    if (!hostDir || !fs.existsSync(hostDir)) {
+        return;
+    }
+
     fs.chmodSync(hostDir, 0o750);
-    if (hostFilePath && fs.existsSync(hostFilePath)) {
-        fs.chmodSync(hostFilePath, 0o660);
+
+    const candidateFiles = [];
+    if (hostFilePath) {
+        candidateFiles.push(
+            hostFilePath,
+            `${hostFilePath}-wal`,
+            `${hostFilePath}-shm`,
+            `${hostFilePath}-journal`
+        );
+    }
+
+    for (const filePath of candidateFiles) {
+        if (fs.existsSync(filePath)) {
+            fs.chmodSync(filePath, 0o660);
+        }
     }
 
     const { uid, gid } = resolveContainerOwnerIds();
     try {
         fs.chownSync(hostDir, uid, gid);
-        if (hostFilePath && fs.existsSync(hostFilePath)) {
-            fs.chownSync(hostFilePath, uid, gid);
+        for (const filePath of candidateFiles) {
+            if (fs.existsSync(filePath)) {
+                fs.chownSync(filePath, uid, gid);
+            }
         }
-    } catch (_) {
-        // Non-root processes without CAP_CHOWN may skip ownership change when already owned
+    } catch (err) {
+        const currentUid = typeof process.getuid === 'function' ? process.getuid() : -1;
+        if (currentUid !== uid) {
+            throw new Error(
+                `Unable to assign SQLite storage ownership (${uid}:${gid}) on "${hostDir}": ${err.message}. Run HostShell with CAP_CHOWN/root or match SQLITE_UID=${currentUid}.`
+            );
+        }
     }
 }
 
@@ -689,6 +721,8 @@ module.exports = {
     DB_SEED_STAGING_DIR,
     MAX_DB_SEED_BYTES,
     DRAFT_ID_REGEX,
+    resolveContainerOwnerIds,
+    applySqliteOwnershipAndModes,
     validateSqliteSeedSql,
     resolveSafeSqliteServiceDir,
     generateDraftCredentials,
