@@ -74,6 +74,38 @@ function escapeSqlLiteral(val) {
     return String(val).replace(/'/g, "''");
 }
 
+function getPostgresAdminConfig() {
+    const parsedPort = Number(process.env.PG_PORT || process.env.POSTGRES_PORT || 5432);
+    return {
+        container: process.env.PG_CONTAINER || process.env.POSTGRES_CONTAINER || 'hostshell-postgres',
+        host: process.env.PG_HOST || process.env.POSTGRES_HOST || 'hostshell-postgres',
+        port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 5432,
+        adminUser: process.env.PG_SUPERUSER || process.env.POSTGRES_ADMIN_USER || 'postgres',
+        adminPassword: process.env.PG_SUPERUSER_PASSWORD || process.env.POSTGRES_ADMIN_PASSWORD || ''
+    };
+}
+
+function getMysqlAdminConfig() {
+    const parsedPort = Number(process.env.MYSQL_PORT || 3306);
+    return {
+        container: process.env.MYSQL_CONTAINER || 'hostshell-mysql',
+        host: process.env.MYSQL_HOST || 'hostshell-mysql',
+        port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3306,
+        adminUser: process.env.MYSQL_ADMIN_USER || 'root',
+        adminPassword: process.env.MYSQL_ROOT_PASSWORD || process.env.MYSQL_ADMIN_PASSWORD || ''
+    };
+}
+
+function sanitizeDbSlug(serviceName, maxLen = 16) {
+    if (!serviceName || typeof serviceName !== 'string') return '';
+    return serviceName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, maxLen)
+        .replace(/_+$/g, '');
+}
+
 function resolveContainerOwnerIds() {
     const rawUid = process.env.SQLITE_UID;
     const rawGid = process.env.SQLITE_GID;
@@ -524,15 +556,19 @@ function sanitizeOriginalSeedFilename(rawName) {
     return cleaned || 'database-seed';
 }
 
-function generateDraftCredentials(engine) {
+function generateDraftCredentials(engine, serviceName = null) {
     if (engine !== 'postgres' && engine !== 'mysql' && engine !== 'sqlite') {
         throw createHttpError('Unsupported database engine. Choose "postgres", "mysql", or "sqlite".', 400);
     }
 
-    const suffix = crypto.randomBytes(6).toString('hex');
+    const dbSlug = sanitizeDbSlug(serviceName, 16);
+    const userSlug = sanitizeDbSlug(serviceName, 14);
+    const shortSuffix = crypto.randomBytes(3).toString('hex');
+    const longSuffix = crypto.randomBytes(6).toString('hex');
 
     if (engine === 'sqlite') {
-        const dbName = `hs_sq_${suffix}`;
+        const dbName = dbSlug ? `hs_sq_${dbSlug}_${shortSuffix}` : `hs_sq_${longSuffix}`;
+        assertSafeIdentifier(dbName, 'database name');
         const connectionUrl = `${SQLITE_CONTAINER_DIR}/${dbName}.sqlite`;
         return {
             dbName,
@@ -542,21 +578,84 @@ function generateDraftCredentials(engine) {
         };
     }
 
-    const dbName = `hs_${engine === 'postgres' ? 'pg' : 'my'}_${suffix}`;
-    const dbUser = `u_${suffix}`;
+    const prefix = engine === 'postgres' ? 'pg' : 'my';
+    const dbName = dbSlug ? `hs_${prefix}_${dbSlug}_${shortSuffix}` : `hs_${prefix}_${longSuffix}`;
+    // MySQL limits usernames to 32 chars: "u_my_" (5) + slug (<=14) + "_" (1) + hex (6) = <=26 chars
+    const dbUser = userSlug ? `u_${prefix}_${userSlug}_${shortSuffix}` : `u_${longSuffix}`;
     const dbPass = crypto.randomBytes(18).toString('hex');
 
+    assertSafeIdentifier(dbName, 'database name');
+    assertSafeIdentifier(dbUser, 'database user');
+
     if (engine === 'postgres') {
-        const host = process.env.PG_HOST || 'hostshell-postgres';
-        const port = Number(process.env.PG_PORT || 5432);
+        const { host, port } = getPostgresAdminConfig();
         const connectionUrl = `postgresql://${encodeURIComponent(dbUser)}:${encodeURIComponent(dbPass)}@${host}:${port}/${dbName}`;
         return { dbName, dbUser, dbPass, connectionUrl };
     }
 
-    const host = process.env.MYSQL_HOST || 'hostshell-mysql';
-    const port = Number(process.env.MYSQL_PORT || 3306);
+    const { host, port } = getMysqlAdminConfig();
     const connectionUrl = `mysql://${encodeURIComponent(dbUser)}:${encodeURIComponent(dbPass)}@${host}:${port}/${dbName}`;
     return { dbName, dbUser, dbPass, connectionUrl };
+}
+
+function buildManagedDbEnvVars(draft) {
+    if (!draft || !draft.engine) return {};
+
+    if (draft.engine === 'sqlite') {
+        return draft.connection_url ? { DATABASE_URL: draft.connection_url } : {};
+    }
+
+    if (draft.engine === 'postgres') {
+        const pgCfg = getPostgresAdminConfig();
+        let host = pgCfg.host;
+        let port = String(pgCfg.port);
+        try {
+            const parsed = new URL(draft.connection_url);
+            if (parsed.hostname) host = parsed.hostname;
+            if (parsed.port) port = parsed.port;
+        } catch (_) {}
+
+        return {
+            DATABASE_URL: draft.connection_url,
+            DB_HOST: host,
+            DB_PORT: port,
+            DB_USER: draft.db_user,
+            DB_PASSWORD: draft.db_pass,
+            DB_NAME: draft.db_name,
+            PGHOST: host,
+            PGPORT: port,
+            PGUSER: draft.db_user,
+            PGPASSWORD: draft.db_pass,
+            PGDATABASE: draft.db_name
+        };
+    }
+
+    if (draft.engine === 'mysql') {
+        const myCfg = getMysqlAdminConfig();
+        let host = myCfg.host;
+        let port = String(myCfg.port);
+        try {
+            const parsed = new URL(draft.connection_url);
+            if (parsed.hostname) host = parsed.hostname;
+            if (parsed.port) port = parsed.port;
+        } catch (_) {}
+
+        return {
+            DATABASE_URL: draft.connection_url,
+            DB_HOST: host,
+            DB_PORT: port,
+            DB_USER: draft.db_user,
+            DB_PASSWORD: draft.db_pass,
+            DB_NAME: draft.db_name,
+            MYSQL_HOST: host,
+            MYSQL_PORT: port,
+            MYSQL_USER: draft.db_user,
+            MYSQL_PASSWORD: draft.db_pass,
+            MYSQL_DATABASE: draft.db_name
+        };
+    }
+
+    return {};
 }
 
 async function stageDatabaseSeedFile({ draftId, engine, originalName, buffer }) {
@@ -791,6 +890,9 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
 
         return {
             engine: 'sqlite',
+            dbName: draft.db_name,
+            dbUser: null,
+            connectionUrl: draft.connection_url,
             hostDir,
             hostFilePath,
             containerDir: SQLITE_CONTAINER_DIR,
@@ -803,14 +905,13 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
     const safePass = escapeSqlLiteral(draft.db_pass);
 
     if (draft.engine === 'postgres') {
-        const container = process.env.PG_CONTAINER || 'hostshell-postgres';
-        const adminUser = process.env.PG_SUPERUSER || 'postgres';
-        const pgPassword = process.env.PG_SUPERUSER_PASSWORD || '';
+        const { container, adminUser, adminPassword } = getPostgresAdminConfig();
 
         const createRoleSql = `DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${draft.db_user}') THEN CREATE USER "${draft.db_user}" WITH PASSWORD '${safePass}'; END IF; END $$;`;
         const createDbSql = `CREATE DATABASE "${draft.db_name}" OWNER "${draft.db_user}";`;
+        const isolateDbSql = `REVOKE ALL ON DATABASE "${draft.db_name}" FROM PUBLIC; GRANT ALL ON DATABASE "${draft.db_name}" TO "${draft.db_user}";`;
 
-        await runWithPgPass(container, pgPassword, async (adminPassFile) => {
+        await runWithPgPass(container, adminPassword, async (adminPassFile) => {
             await execFileAsync('docker', [
                 'exec',
                 '-e',
@@ -839,6 +940,21 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
                 'ON_ERROR_STOP=1',
                 '-c',
                 createDbSql
+            ]);
+
+            await execFileAsync('docker', [
+                'exec',
+                '-e',
+                `PGPASSFILE=${adminPassFile}`,
+                container,
+                'psql',
+                '-w',
+                '-U',
+                adminUser,
+                '-v',
+                'ON_ERROR_STOP=1',
+                '-c',
+                isolateDbSql
             ]);
         });
 
@@ -892,6 +1008,9 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
 
         return {
             engine: 'postgres',
+            dbName: draft.db_name,
+            dbUser: draft.db_user,
+            connectionUrl: draft.connection_url,
             hostDir: null,
             hostFilePath: null,
             containerDir: null,
@@ -901,8 +1020,7 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
     }
 
     if (draft.engine === 'mysql') {
-        const container = process.env.MYSQL_CONTAINER || 'hostshell-mysql';
-        const rootPass = process.env.MYSQL_ROOT_PASSWORD || '';
+        const { container, adminUser, adminPassword } = getMysqlAdminConfig();
         const sql = [
             `CREATE USER IF NOT EXISTS '${draft.db_user}'@'%' IDENTIFIED BY '${safePass}';`,
             `CREATE DATABASE IF NOT EXISTS \`${draft.db_name}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
@@ -910,7 +1028,7 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
             'FLUSH PRIVILEGES;'
         ].join(' ');
 
-        await runWithMysqlDefaultsFile(container, 'root', rootPass, async (rootCnf) => {
+        await runWithMysqlDefaultsFile(container, adminUser, adminPassword, async (rootCnf) => {
             await execFileAsync('docker', [
                 'exec',
                 container,
@@ -941,6 +1059,9 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
 
         return {
             engine: 'mysql',
+            dbName: draft.db_name,
+            dbUser: draft.db_user,
+            connectionUrl: draft.connection_url,
             hostDir: null,
             hostFilePath: null,
             containerDir: null,
@@ -968,11 +1089,9 @@ async function dropProvisionedDatabase({ engine, dbName, dbUser }) {
     const safeUser = dbUser && IDENTIFIER_REGEX.test(dbUser) ? dbUser : null;
 
     if (engine === 'postgres') {
-        const container = process.env.PG_CONTAINER || 'hostshell-postgres';
-        const adminUser = process.env.PG_SUPERUSER || 'postgres';
-        const pgPassword = process.env.PG_SUPERUSER_PASSWORD || '';
+        const { container, adminUser, adminPassword } = getPostgresAdminConfig();
 
-        await runWithPgPass(container, pgPassword, async (adminPassFile) => {
+        await runWithPgPass(container, adminPassword, async (adminPassFile) => {
             await execFileAsync('docker', [
                 'exec', '-e', `PGPASSFILE=${adminPassFile}`, container,
                 'psql', '-w', '-U', adminUser, '-v', 'ON_ERROR_STOP=1',
@@ -992,15 +1111,14 @@ async function dropProvisionedDatabase({ engine, dbName, dbUser }) {
             }
         }).catch(() => {});
     } else if (engine === 'mysql') {
-        const container = process.env.MYSQL_CONTAINER || 'hostshell-mysql';
-        const rootPass = process.env.MYSQL_ROOT_PASSWORD || '';
+        const { container, adminUser, adminPassword } = getMysqlAdminConfig();
         const statements = [`DROP DATABASE IF EXISTS \`${dbName}\`;`];
         if (safeUser) {
             statements.push(`DROP USER IF EXISTS '${safeUser}'@'%';`);
         }
         statements.push('FLUSH PRIVILEGES;');
 
-        await runWithMysqlDefaultsFile(container, 'root', rootPass, async (rootCnf) => {
+        await runWithMysqlDefaultsFile(container, adminUser, adminPassword, async (rootCnf) => {
             await execFileAsync('docker', [
                 'exec',
                 container,
@@ -1014,11 +1132,14 @@ async function dropProvisionedDatabase({ engine, dbName, dbUser }) {
 }
 
 module.exports = {
+    IDENTIFIER_REGEX,
     SQLITE_DATA_DIR,
     SQLITE_CONTAINER_DIR,
     DB_SEED_STAGING_DIR,
     MAX_DB_SEED_BYTES,
     DRAFT_ID_REGEX,
+    getPostgresAdminConfig,
+    getMysqlAdminConfig,
     resolveContainerOwnerIds,
     applySqliteOwnershipAndModes,
     validateSqliteSeedSql,
@@ -1027,7 +1148,10 @@ module.exports = {
     detectHardcodedSqlitePaths,
     prepareHardcodedSqlitePersistence,
     generateDraftCredentials,
+    buildManagedDbEnvVars,
     stageDatabaseSeedFile,
+    runWithPgPass,
+    runWithMysqlDefaultsFile,
     provisionDatabaseFromDraft,
     removeSqliteServiceDir,
     dropProvisionedDatabase

@@ -9,7 +9,13 @@ const BACKUP_REGEX = /^hostshell-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.sql
 // Default jashtë kodit burimor (një nivel mbi junior-host-provider/)
 const DEFAULT_BACKUP_DIR = path.resolve(__dirname, '../../../hostshell-backups');
 const BACKUP_DIR = path.resolve(process.env.BACKUP_DIR || DEFAULT_BACKUP_DIR);
-const RETENTION_COUNT = Math.max(1, parseInt(process.env.BACKUP_RETENTION_DAYS || '7', 10));
+
+const parsedRetention = parseInt(process.env.BACKUP_RETENTION_DAYS || '7', 10);
+const RETENTION_COUNT =
+    Number.isFinite(parsedRetention) && parsedRetention >= 1
+        ? parsedRetention
+        : 7;
+
 const DEFAULT_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 orë
 
 let isRunning = false;
@@ -42,6 +48,10 @@ function cleanupStaleTemps() {
 }
 
 function pruneOldBackups() {
+    if (!Number.isFinite(RETENTION_COUNT) || RETENTION_COUNT < 1) {
+        return;
+    }
+
     const backups = listBackupsDesc();
     const toDelete = backups.slice(RETENTION_COUNT);
 
@@ -77,6 +87,11 @@ function runBackup() {
         // VACUUM INTO krijon snapshot atomik & konsistent edhe kur WAL është aktiv
         vacuumInto(tmpPath);
 
+        const snapStat = fs.statSync(tmpPath);
+        if (!snapStat.isFile() || snapStat.size === 0) {
+            throw new Error('Generated SQLite snapshot is empty.');
+        }
+
         // Vendos leje strikte 0600 përpara se fajlli të bëhet zyrtar
         fs.chmodSync(tmpPath, 0o600);
         fs.renameSync(tmpPath, finalPath);
@@ -103,17 +118,27 @@ function shouldRunInitialBackup(intervalMs) {
     const backups = listBackupsDesc();
     if (backups.length === 0) return true;
 
-    const latestPath = path.join(BACKUP_DIR, backups[0]);
-    const stats = fs.statSync(latestPath);
-    return (Date.now() - stats.mtimeMs) >= intervalMs;
+    try {
+        const latestPath = path.join(BACKUP_DIR, backups[0]);
+        const stats = fs.statSync(latestPath);
+        return (Date.now() - stats.mtimeMs) >= intervalMs;
+    } catch (_) {
+        return true;
+    }
 }
 
 function startBackupScheduler(intervalMs = DEFAULT_INTERVAL_MS) {
     if (schedulerTimer) return schedulerTimer;
 
+    const parsedInterval = Number(intervalMs);
+    const safeIntervalMs =
+        Number.isFinite(parsedInterval) && parsedInterval > 0
+            ? parsedInterval
+            : DEFAULT_INTERVAL_MS;
+
     try {
         ensureBackupDir();
-        if (shouldRunInitialBackup(intervalMs)) {
+        if (shouldRunInitialBackup(safeIntervalMs)) {
             runBackup();
         } else {
             console.log('[BACKUP] Recent snapshot already exists, skipping startup backup.');
@@ -124,18 +149,26 @@ function startBackupScheduler(intervalMs = DEFAULT_INTERVAL_MS) {
 
     schedulerTimer = setInterval(() => {
         runBackup();
-    }, intervalMs);
+    }, safeIntervalMs);
 
     if (typeof schedulerTimer.unref === 'function') {
         schedulerTimer.unref();
     }
 
-    console.log(`[BACKUP] Scheduler active (dir=${BACKUP_DIR}, retain=${RETENTION_COUNT}, interval=${Math.round(intervalMs / 3600000)}h)`);
+    console.log(`[BACKUP] Scheduler active (dir=${BACKUP_DIR}, retain=${RETENTION_COUNT}, interval=${Math.round(safeIntervalMs / 3600000)}h)`);
     return schedulerTimer;
+}
+
+function stopBackupScheduler() {
+    if (schedulerTimer !== null) {
+        clearInterval(schedulerTimer);
+        schedulerTimer = null;
+    }
 }
 
 module.exports = {
     runBackup,
     startBackupScheduler,
+    stopBackupScheduler,
     BACKUP_DIR
 };
