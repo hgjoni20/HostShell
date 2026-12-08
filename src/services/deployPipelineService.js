@@ -4,7 +4,9 @@ const {
     buildAndRunContainer,
     waitForContainerStability,
     stopContainer,
-    getContainerLogs
+    restartContainer,
+    getContainerLogs,
+    CONTAINER_HEALTH_MAX_ATTEMPTS
 } = require('./dockerService');
 const {
     applyCaddyRoute,
@@ -24,6 +26,16 @@ const {
 } = require('./staticService');
 
 const activeDeploys = new Set();
+
+function extractAppLogLines(rawLogs, maxLines = 15) {
+    if (!rawLogs || typeof rawLogs !== 'string') return [];
+    const cleaned = rawLogs.replace(/\x1b\[[0-9;]*m/g, '');
+    const lines = cleaned
+        .split(/\r?\n/)
+        .map((line) => line.trimEnd())
+        .filter((line) => line.trim().length > 0);
+    return lines.slice(-maxLines);
+}
 
 function buildPrimaryServiceUrl(serviceName, networking = {}, computePlan = 'standard') {
     const safeName = normalizeServiceName(serviceName);
@@ -169,28 +181,68 @@ async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
         builtDockerfilePath = dockerfilePath || null;
 
         currentStage = 'HEALTH';
-        logger.step('HEALTH', 'Running startup stability check...');
-        const stability = await waitForContainerStability(serviceName);
+        const maxHealthAttempts = Math.max(1, Number(CONTAINER_HEALTH_MAX_ATTEMPTS || 5));
+        let healthPassed = false;
+        let lastStabilityState = null;
 
-        if (!stability.stable) {
-            let crashLogs = '';
+        for (let attempt = 1; attempt <= maxHealthAttempts; attempt++) {
+            logger.step('HEALTH', `Running startup health check (${attempt}/${maxHealthAttempts})...`);
+
+            if (attempt > 1) {
+                await restartContainer(serviceName);
+            }
+
+            const stability = await waitForContainerStability(serviceName);
+            lastStabilityState = stability.state || {};
+
+            if (stability.stable) {
+                healthPassed = true;
+                logger.step('HEALTH', `Startup health check passed on attempt ${attempt}/${maxHealthAttempts}.`);
+                break;
+            }
+
+            let attemptLogs = '';
             try {
-                crashLogs = await getContainerLogs(serviceName, 40);
+                attemptLogs = await getContainerLogs(serviceName, 25);
             } catch (_) {}
 
-            const st = stability.state || {};
-            const details = [
-                `status=${st.status || 'unknown'}`,
-                st.exitCode !== null && st.exitCode !== undefined ? `exitCode=${st.exitCode}` : null,
-                st.restartCount ? `restarts=${st.restartCount}` : null,
-                st.oomKilled ? 'OOMKilled=true' : null
-            ].filter(Boolean).join(', ');
+            if (attemptLogs && attemptLogs.trim()) {
+                logger.internal(`--- App output (attempt ${attempt}/${maxHealthAttempts}) ---\n${attemptLogs.trim()}`);
+            }
 
-            const err = new Error(`Container crashed during startup (${details}). Stopped automatically to prevent restart loop.`);
-            err.rawOutput = crashLogs || err.message;
+            if (attempt < maxHealthAttempts) {
+                logger.step(
+                    'HEALTH',
+                    `Attempt ${attempt}/${maxHealthAttempts} failed (exitCode=${lastStabilityState.exitCode ?? 'unknown'}). Retrying container start...`
+                );
+            }
+        }
+
+        if (!healthPassed) {
+            await stopContainer(serviceName).catch(() => {});
+
+            let finalCrashLogs = '';
+            try {
+                finalCrashLogs = await getContainerLogs(serviceName, 50);
+            } catch (_) {}
+
+            const st = lastStabilityState || {};
+            const summary = `Container failed to stay healthy after ${maxHealthAttempts}/${maxHealthAttempts} attempts (status=${st.status || 'exited'}, exitCode=${st.exitCode ?? 'unknown'}${st.oomKilled ? ', OOMKilled=true' : ''}). Deployment aborted.`;
+
+            const snippetLines = extractAppLogLines(finalCrashLogs, 15);
+            if (snippetLines.length > 0) {
+                logger.step('HEALTH', 'Last application logs before aborting deployment:');
+                for (const line of snippetLines) {
+                    logger.step('APP', line);
+                }
+            }
+
+            const err = new Error(summary);
+            err.rawOutput = finalCrashLogs && finalCrashLogs.trim()
+                ? `${summary}\n\n--- Application Logs ---\n${finalCrashLogs.trim()}`
+                : summary;
             throw err;
         }
-        logger.step('HEALTH', 'Startup health check passed.');
 
         currentStage = 'ROUTE';
         logger.step('ROUTE', 'Configuring reverse proxy routing...');
@@ -209,10 +261,14 @@ async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
         logger.step('DONE', `Deployment completed successfully. Service is ${finalStatus.toUpperCase()}.`);
     } catch (err) {
         if (currentStage === 'HEALTH') {
-            await stopContainer(serviceName).catch(() => {});
-            if (existedBefore) {
-                await removeCaddyRoute(serviceName).catch(() => {});
-            }
+            try {
+                if (typeof stopContainer === 'function') {
+                    await stopContainer(serviceName).catch(() => {});
+                }
+                if (existedBefore) {
+                    await removeCaddyRoute(serviceName).catch(() => {});
+                }
+            } catch (_) {}
         }
 
         const rawDetail = err.rawOutput || err.message;
