@@ -520,13 +520,23 @@ function findProjectByCustomDomain(customDomain, excludeServiceName = null) {
     return null;
 }
 
-function updateProjectStatus(name, status, containerId = null) {
-    if (containerId) {
+function updateProjectStatus(name, status, containerId = null, lastError = undefined) {
+    const now = new Date().toISOString();
+    if (lastError !== undefined) {
+        db.prepare(`
+            UPDATE projects
+            SET status = ?,
+                container_id = COALESCE(?, container_id),
+                last_error = ?,
+                updated_at = ?
+            WHERE name = ?
+        `).run(status, containerId, lastError, now, name);
+    } else if (containerId) {
         db.prepare('UPDATE projects SET status = ?, container_id = ?, updated_at = ? WHERE name = ?')
-            .run(status, containerId, new Date().toISOString(), name);
+            .run(status, containerId, now, name);
     } else {
         db.prepare('UPDATE projects SET status = ?, updated_at = ? WHERE name = ?')
-            .run(status, new Date().toISOString(), name);
+            .run(status, now, name);
     }
 }
 

@@ -2,11 +2,13 @@ const { cloneRepository } = require('./gitService');
 const {
     checkDockerHealth,
     buildAndRunContainer,
-    inspectContainerState,
+    waitForContainerStability,
+    stopContainer,
     getContainerLogs
 } = require('./dockerService');
 const {
     applyCaddyRoute,
+    removeCaddyRoute,
     normalizeServiceName,
     resolveSafeStaticDir,
     BASE_DOMAIN,
@@ -113,6 +115,8 @@ async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
     }
 
     let currentStage = 'INIT';
+    let builtContainerId = null;
+    let builtDockerfilePath = null;
 
     try {
         logger.step('INIT', `Deployment started for service "${serviceName}".`);
@@ -161,6 +165,32 @@ async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
                 onRaw: (raw) => logger.internal(raw)
             }
         );
+        builtContainerId = containerId ? containerId.slice(0, 12) : null;
+        builtDockerfilePath = dockerfilePath || null;
+
+        currentStage = 'HEALTH';
+        logger.step('HEALTH', 'Running startup stability check...');
+        const stability = await waitForContainerStability(serviceName);
+
+        if (!stability.stable) {
+            let crashLogs = '';
+            try {
+                crashLogs = await getContainerLogs(serviceName, 40);
+            } catch (_) {}
+
+            const st = stability.state || {};
+            const details = [
+                `status=${st.status || 'unknown'}`,
+                st.exitCode !== null && st.exitCode !== undefined ? `exitCode=${st.exitCode}` : null,
+                st.restartCount ? `restarts=${st.restartCount}` : null,
+                st.oomKilled ? 'OOMKilled=true' : null
+            ].filter(Boolean).join(', ');
+
+            const err = new Error(`Container crashed during startup (${details}). Stopped automatically to prevent restart loop.`);
+            err.rawOutput = crashLogs || err.message;
+            throw err;
+        }
+        logger.step('HEALTH', 'Startup health check passed.');
 
         currentStage = 'ROUTE';
         logger.step('ROUTE', 'Configuring reverse proxy routing...');
@@ -168,38 +198,31 @@ async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
         const liveUrl = caddyResult?.domains?.[0] || buildPrimaryServiceUrl(serviceName, config.networking, computePlan);
         logger.step('ROUTE', `Routing active at ${liveUrl}.`);
 
-        currentStage = 'HEALTH';
-        logger.step('HEALTH', 'Running startup health check...');
-        await new Promise((r) => setTimeout(r, 2000));
-        const state = await inspectContainerState(serviceName);
-
-        if (!state.running) {
-            let crashLogs = '';
-            try {
-                crashLogs = await getContainerLogs(serviceName, 40);
-            } catch (_) {}
-            const err = new Error(`Container exited with code ${state.exitCode}`);
-            err.rawOutput = crashLogs;
-            throw err;
-        }
-        logger.step('HEALTH', 'Startup health check passed.');
-
         const finalStatus = config.operations?.maintenanceMode ? 'maintenance' : 'live';
         updateProjectDeployResult(serviceName, {
             status: finalStatus,
-            containerId: containerId.slice(0, 12),
-            dockerfilePath,
+            containerId: builtContainerId,
+            dockerfilePath: builtDockerfilePath,
             lastError: null
         });
 
         logger.step('DONE', `Deployment completed successfully. Service is ${finalStatus.toUpperCase()}.`);
     } catch (err) {
+        if (currentStage === 'HEALTH') {
+            await stopContainer(serviceName).catch(() => {});
+            if (existedBefore) {
+                await removeCaddyRoute(serviceName).catch(() => {});
+            }
+        }
+
         const rawDetail = err.rawOutput || err.message;
         const publicReason = classifyError(currentStage, rawDetail);
         logger.fail(currentStage, publicReason, rawDetail);
 
         updateProjectDeployResult(serviceName, {
             status: 'failed',
+            containerId: builtContainerId,
+            dockerfilePath: builtDockerfilePath,
             lastError: `[${currentStage}] ${publicReason}`
         });
     } finally {
