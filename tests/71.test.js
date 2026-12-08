@@ -8,10 +8,11 @@ const builderPath = path.resolve(__dirname, '../src/services/docker/builder.js')
 const builder = require(builderPath);
 
 test('[SECURITY #71] Docker build resource limits, non-root Dockerfile & safe resolveNodeVersion', async (t) => {
-    await t.test('runDockerBuild enforces --memory and --cpus limits', () => {
+    await t.test('runDockerBuild enforces --memory and CPU quota limits', () => {
         const src = fs.readFileSync(builderPath, 'utf8');
         assert.match(src, /--memory/, 'Missing --memory limit in docker build arguments');
-        assert.match(src, /--cpus/, 'Missing --cpus limit in docker build arguments');
+        assert.match(src, /--cpu-period/, 'Missing --cpu-period limit in docker build arguments');
+        assert.match(src, /--cpu-quota/, 'Missing --cpu-quota limit in docker build arguments');
     });
 
     await t.test('generateDockerfile uses COPY --chown=node:node and switches to USER node before CMD', () => {

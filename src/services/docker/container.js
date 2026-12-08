@@ -9,6 +9,15 @@ const {
 const { generateDockerfile, runDockerBuild } = require('./builder');
 const { PRUNE_ON_DEPLOY, pruneDockerArtifacts, removeServiceImage } = require('./cleanup');
 
+const CONTAINER_MAX_RESTARTS = Math.max(
+    1,
+    Number(process.env.CONTAINER_MAX_RESTARTS || 5)
+);
+const STARTUP_STABILITY_MS = Math.max(
+    0,
+    Number(process.env.CONTAINER_STARTUP_STABILITY_MS || 2500)
+);
+
 async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) {
     const onStep = callbacks.onStep || (() => {});
     const onRaw = callbacks.onRaw || (() => {});
@@ -75,7 +84,10 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
         PortBindings: {
             [internalPortStr]: [{ HostIp: '127.0.0.1', HostPort: String(hostPort) }]
         },
-        RestartPolicy: { Name: 'unless-stopped' },
+        RestartPolicy: {
+            Name: 'on-failure',
+            MaximumRetryCount: CONTAINER_MAX_RESTARTS
+        },
         Memory: plan.memoryBytes,
         MemorySwap: plan.memoryBytes,
         NanoCpus: plan.nanoCpus,
@@ -123,15 +135,78 @@ async function inspectContainerState(serviceName) {
     try {
         const container = docker.getContainer(normalizeServiceName(serviceName));
         const info = await container.inspect();
+        const state = info.State || {};
+        const restartCount = Number(info.RestartCount || 0);
+        const restarting = Boolean(state.Restarting) || state.Status === 'restarting';
+
         return {
             exists: true,
-            running: info.State.Running,
-            exitCode: info.State.ExitCode,
-            status: info.State.Status,
-            containerId: info.Id.slice(0, 12)
+            running: Boolean(state.Running) && !restarting,
+            restarting,
+            restartCount,
+            exitCode: state.ExitCode ?? null,
+            oomKilled: Boolean(state.OOMKilled),
+            status: state.Status || 'unknown',
+            stateError: state.Error || '',
+            startedAt: state.StartedAt || null,
+            finishedAt: state.FinishedAt || null,
+            containerId: info.Id ? info.Id.slice(0, 12) : null
         };
     } catch (_) {
-        return { exists: false, running: false, exitCode: null, status: 'missing', containerId: null };
+        return {
+            exists: false,
+            running: false,
+            restarting: false,
+            restartCount: 0,
+            exitCode: null,
+            oomKilled: false,
+            status: 'missing',
+            stateError: '',
+            startedAt: null,
+            finishedAt: null,
+            containerId: null
+        };
+    }
+}
+
+async function stopContainer(serviceName) {
+    const container = docker.getContainer(normalizeServiceName(serviceName));
+    await container.stop({ t: 5 }).catch(() => {});
+}
+
+async function waitForContainerStability(serviceName, options = {}) {
+    const stabilityMs = options.stabilityMs ?? STARTUP_STABILITY_MS;
+    const pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 500);
+    const inspectFn = options.inspectFn || inspectContainerState;
+    const stopFn = options.stopFn || stopContainer;
+
+    const deadline = Date.now() + stabilityMs;
+    let state = await inspectFn(serviceName);
+
+    while (true) {
+        const crashed =
+            !state.exists ||
+            state.restarting ||
+            state.restartCount > 0 ||
+            state.oomKilled ||
+            !state.running ||
+            state.status === 'exited' ||
+            state.status === 'dead';
+
+        if (crashed) {
+            if (state.exists && (state.restarting || state.running)) {
+                await stopFn(serviceName).catch(() => {});
+            }
+            return { stable: false, state };
+        }
+
+        if (Date.now() >= deadline) {
+            return { stable: true, state };
+        }
+
+        const remaining = Math.max(10, deadline - Date.now());
+        await new Promise((r) => setTimeout(r, Math.min(pollIntervalMs, remaining)));
+        state = await inspectFn(serviceName);
     }
 }
 
@@ -163,8 +238,12 @@ async function removeContainer(serviceName) {
 }
 
 module.exports = {
+    CONTAINER_MAX_RESTARTS,
+    STARTUP_STABILITY_MS,
     buildAndRunContainer,
     inspectContainerState,
+    waitForContainerStability,
+    stopContainer,
     restartContainer,
     renameContainer,
     removeContainer
