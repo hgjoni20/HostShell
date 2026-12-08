@@ -31,6 +31,7 @@ let dbEngineSelect;
 let dbPreviewBox;
 let dbConnectionUrlPreview;
 let copyDbUrlBtn;
+let dbEnvNotice;
 let dbSeedFileInput;
 let dbSeedStatusText;
 let clearDbSeedBtn;
@@ -50,6 +51,7 @@ let openProjectView = async () => {};
 let activeDbDraft = {
     id: null,
     engine: '',
+    dbName: '',
     connectionUrl: '',
     expiresAt: null,
     seedFileName: null
@@ -68,6 +70,20 @@ const ENGINE_FILE_LABEL = {
     sqlite: 'No file attached (.db, .sqlite, .sqlite3, or .sql)',
     postgres: 'No file attached (.sql or .dump)',
     mysql: 'No file attached (.sql)'
+};
+
+const ENGINE_ENV_NOTICE_HTML = {
+    sqlite:
+        '<strong>Auto-injected ENV:</strong> <code>DATABASE_URL</code> (mounted persistently inside <code>/data</code>). ' +
+        'Hardcoded <code>.db</code>/<code>.sqlite</code> paths inside your project folder are also persisted automatically across redeploys.',
+    postgres:
+        '<strong>Auto-injected ENV:</strong> <code>DATABASE_URL</code>, <code>DB_HOST</code>, <code>DB_PORT</code>, <code>DB_USER</code>, <code>DB_PASSWORD</code>, <code>DB_NAME</code> ' +
+        '(and <code>PGHOST</code>/<code>PGPORT</code>/<code>PGUSER</code>/<code>PGPASSWORD</code>/<code>PGDATABASE</code>).<br>' +
+        'Connect using environment variables — hardcoded <code>localhost</code> hosts or custom local ports will not work.',
+    mysql:
+        '<strong>Auto-injected ENV:</strong> <code>DATABASE_URL</code>, <code>DB_HOST</code>, <code>DB_PORT</code>, <code>DB_USER</code>, <code>DB_PASSWORD</code>, <code>DB_NAME</code> ' +
+        '(and <code>MYSQL_HOST</code>/<code>MYSQL_PORT</code>/<code>MYSQL_USER</code>/<code>MYSQL_PASSWORD</code>/<code>MYSQL_DATABASE</code>).<br>' +
+        'Connect using environment variables — hardcoded <code>localhost</code> hosts or custom local ports will not work.'
 };
 
 function setFieldError(fieldId, message) {
@@ -91,7 +107,7 @@ function clearAllFieldErrors() {
     [
         'serviceName', 'computePlan', 'repoUrl', 'branch', 'rootDir',
         'buildCommand', 'publishDir', 'preDeployCommand', 'startCommand',
-        'internalPort', 'dbDraft', 'environment', 'customDomain'
+        'internalPort', 'dbEngineSelect', 'dbDraft', 'environment', 'customDomain'
     ].forEach((id) => setFieldError(id, ''));
 }
 
@@ -99,6 +115,13 @@ function setDbPreviewVisible(visible) {
     if (!dbPreviewBox) return;
     dbPreviewBox.classList.toggle('hidden', !visible);
     dbPreviewBox.style.display = visible ? 'flex' : 'none';
+}
+
+function setDbEnvNotice(engine) {
+    if (!dbEnvNotice) return;
+    const html = ENGINE_ENV_NOTICE_HTML[engine] || '';
+    dbEnvNotice.innerHTML = html;
+    dbEnvNotice.classList.toggle('hidden', !html);
 }
 
 function resetSeedFileUI(engine = '') {
@@ -119,14 +142,18 @@ function resetSeedFileUI(engine = '') {
 function resetDbDraftUI() {
     dbPreviewRequestSeq++;
     isFetchingDbPreview = false;
-    activeDbDraft = { id: null, engine: '', connectionUrl: '', expiresAt: null, seedFileName: null };
-    if (dbEngineSelect) dbEngineSelect.value = '';
+    activeDbDraft = { id: null, engine: '', dbName: '', connectionUrl: '', expiresAt: null, seedFileName: null };
+    if (dbEngineSelect) {
+        dbEngineSelect.value = '';
+        dbEngineSelect.classList.remove('input-invalid');
+    }
     if (dbConnectionUrlPreview) dbConnectionUrlPreview.value = '';
     if (dbPreviewHint) dbPreviewHint.textContent = '';
     if (copyDbUrlBtn) {
         copyDbUrlBtn.disabled = true;
         copyDbUrlBtn.textContent = 'Copy';
     }
+    setDbEnvNotice('');
     resetSeedFileUI('');
     setDbPreviewVisible(false);
     setFieldError('dbDraft', '');
@@ -135,8 +162,10 @@ function resetDbDraftUI() {
 async function handleDbEngineSelection(engine) {
     const seq = ++dbPreviewRequestSeq;
     setFieldError('dbDraft', '');
-    activeDbDraft = { id: null, engine: '', connectionUrl: '', expiresAt: null, seedFileName: null };
+    dbEngineSelect?.classList.remove('input-invalid');
+    activeDbDraft = { id: null, engine: '', dbName: '', connectionUrl: '', expiresAt: null, seedFileName: null };
     resetSeedFileUI(engine);
+    setDbEnvNotice(engine);
 
     if (!engine) {
         isFetchingDbPreview = false;
@@ -154,12 +183,17 @@ async function handleDbEngineSelection(engine) {
     if (dbSeedFileInput) dbSeedFileInput.disabled = true;
     dbPreviewHint.textContent = '';
 
+    const candidateServiceName = sanitizeSlugPreview(serviceNameInput?.value || '');
+
     try {
         const res = await fetch('/api/databases/preview-url', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ engine })
+            body: JSON.stringify({
+                engine,
+                ...(candidateServiceName ? { serviceName: candidateServiceName } : {})
+            })
         });
         if (handleUnauthorized(res)) return;
         if (seq !== dbPreviewRequestSeq) return;
@@ -175,6 +209,7 @@ async function handleDbEngineSelection(engine) {
         activeDbDraft = {
             id: data.draftId,
             engine: data.engine || engine,
+            dbName: data.dbName || '',
             connectionUrl: data.connectionUrl,
             expiresAt: data.expiresAt || null,
             seedFileName: null
@@ -186,10 +221,11 @@ async function handleDbEngineSelection(engine) {
 
         if (activeDbDraft.engine === 'sqlite') {
             dbPreviewHint.textContent =
-                'SQLite file will be created (or imported from your attached file) and mounted inside the container on deploy. Copy this path into any env variable (e.g. DB_PATH or DATABASE_URL).';
+                'SQLite file will be created (or imported from your attached file) and mounted at /data on deploy. Copy this path if your app uses a custom env key (e.g. DB_PATH).';
         } else {
+            const dbLabel = activeDbDraft.dbName ? ` (${activeDbDraft.dbName})` : '';
             dbPreviewHint.textContent =
-                'Database and user will be provisioned (and your SQL dump imported if attached) on deploy. Copy this URL into any env variable (e.g. DATABASE_URL or DB_URI).';
+                `Isolated ${activeDbDraft.engine.toUpperCase()} database${dbLabel} and user will be provisioned on deploy. All standard env variables are injected automatically—copy the URL only if your app expects a custom env key.`;
         }
     } catch (err) {
         if (seq !== dbPreviewRequestSeq) return;
@@ -275,6 +311,10 @@ export function syncWorkloadModeUI() {
     environmentSection.classList.toggle('hidden', isStatic);
     navRuntimeLink.classList.toggle('hidden', isStatic);
     navEnvironmentLink.classList.toggle('hidden', isStatic);
+
+    if (dbEngineSelect) {
+        dbEngineSelect.required = !isStatic;
+    }
 
     if (isStatic) {
         resetDbDraftUI();
@@ -368,12 +408,16 @@ function validateAndBuildPayload() {
     }
 
     if (!isStatic) {
-        if (isFetchingDbPreview) {
+        if (!dbEngineSelect || !dbEngineSelect.value) {
+            dbEngineSelect?.classList.add('input-invalid');
+            fail('dbDraft', 'Database engine is required for fullstack/container workloads. Choose SQLite, PostgreSQL, or MySQL.');
+        } else if (isFetchingDbPreview) {
             fail('dbDraft', 'Please wait for the database connection string to finish generating.');
         } else if (isUploadingDbSeed) {
             fail('dbDraft', 'Please wait for the database file upload to finish.');
-        } else if (dbEngineSelect && dbEngineSelect.value && !activeDbDraft.id) {
-            fail('dbDraft', 'Database URL was not generated. Reselect the database engine or choose None.');
+        } else if (!activeDbDraft.id) {
+            dbEngineSelect?.classList.add('input-invalid');
+            fail('dbDraft', 'Database credentials were not generated. Please reselect the database engine.');
         }
     }
 
@@ -402,7 +446,10 @@ function validateAndBuildPayload() {
     }
 
     if (firstInvalidId) {
-        const target = document.getElementById(firstInvalidId) || document.getElementById(`err-${firstInvalidId}`);
+        const target =
+            (firstInvalidId === 'dbDraft' ? dbEngineSelect : null) ||
+            document.getElementById(firstInvalidId) ||
+            document.getElementById(`err-${firstInvalidId}`);
         target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return null;
     }
@@ -461,6 +508,7 @@ export function initDeployFormModule(callbacks = {}) {
     dbPreviewBox = document.getElementById('dbPreviewBox');
     dbConnectionUrlPreview = document.getElementById('dbConnectionUrlPreview');
     copyDbUrlBtn = document.getElementById('copyDbUrlBtn');
+    dbEnvNotice = document.getElementById('dbEnvNotice');
     dbSeedFileInput = document.getElementById('dbSeedFileInput');
     dbSeedStatusText = document.getElementById('dbSeedStatusText');
     clearDbSeedBtn = document.getElementById('clearDbSeedBtn');
