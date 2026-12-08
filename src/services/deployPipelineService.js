@@ -18,6 +18,7 @@ const {
     USE_HTTPS
 } = require('./caddyService');
 const { updateProjectDeployResult } = require('./dbService');
+const { prepareHardcodedSqlitePersistence } = require('./dbProvisionService');
 const { createBuildLogger, classifyError } = require('./buildLogger');
 const {
     resolveSafePublishDir,
@@ -162,6 +163,20 @@ async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
             (raw) => logger.internal(raw)
         );
         logger.step('CLONE', 'Repository cloned successfully.');
+
+        currentStage = 'STORAGE';
+        const persistence = prepareHardcodedSqlitePersistence(serviceName, buildDir, {
+            explicitPaths: config.storage?.persistentPaths
+        });
+        config.persistentStorage = persistence;
+        logger.step('STORAGE', `Persistent storage attached at ${persistence.baseMount.containerDir}.`);
+
+        for (const bind of persistence.extraBinds) {
+            logger.step('STORAGE', `Auto-mounted hardcoded SQLite folder ${bind.containerDir} -> persistent storage.`);
+        }
+        for (const link of persistence.symlinks) {
+            logger.step('STORAGE', `Auto-linked hardcoded SQLite file ${link.containerLinkPath} -> ${link.containerTargetPath}.`);
+        }
 
         currentStage = 'BUILD';
         const { containerId, dockerfilePath } = await buildAndRunContainer(
