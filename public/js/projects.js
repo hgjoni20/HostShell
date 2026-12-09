@@ -5,7 +5,6 @@ import { syncBuildWatch, setLogsRefreshCallback } from './logs.js';
 
 let engineStatusPill;
 let engineStatusText;
-let newProjectView;
 let projectsGridEl;
 let refreshProjectsBtn;
 let projectSearchInput;
@@ -26,6 +25,9 @@ export async function fetchSystemStatus() {
         });
         if (handleUnauthorized(res)) return;
         const data = await parseJsonSafe(res);
+        if (typeof data.baseDomain === 'string') {
+            state.baseDomain = data.baseDomain.trim();
+        }
         if (res.ok && data.docker?.ok) {
             engineStatusPill.classList.remove('error');
             engineStatusText.textContent = 'Engine Online';
@@ -147,7 +149,6 @@ export async function fetchProjects() {
 export function initProjectsModule(callbacks = {}) {
     engineStatusPill = document.getElementById('engineStatusPill');
     engineStatusText = document.getElementById('engineStatusText');
-    newProjectView = document.getElementById('newProjectView');
     projectsGridEl = document.getElementById('projectsGrid');
     refreshProjectsBtn = document.getElementById('refreshProjectsBtn');
     projectSearchInput = document.getElementById('projectSearchInput');
@@ -178,23 +179,5 @@ export function initProjectsModule(callbacks = {}) {
     refreshProjectsBtn.addEventListener('click', async () => {
         await fetchSystemStatus();
         await fetchProjects();
-    });
-
-    // ScrollSpy inside New Project Form view
-    const navSections = document.querySelectorAll('#newProjectView section[id]');
-    const navLinks = document.querySelectorAll('#section-nav .nav-link');
-
-    window.addEventListener('scroll', () => {
-        if (!newProjectView || newProjectView.classList.contains('hidden')) return;
-        let currentId = '';
-        navSections.forEach((section) => {
-            if (section.classList.contains('hidden')) return;
-            if (window.scrollY >= section.offsetTop - 130) {
-                currentId = section.getAttribute('id');
-            }
-        });
-        navLinks.forEach((link) => {
-            link.classList.toggle('active', Boolean(currentId) && link.getAttribute('href') === `#${currentId}`);
-        });
     });
 }

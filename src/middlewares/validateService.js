@@ -4,6 +4,7 @@ const RELATIVE_DIR_REGEX = /^[a-zA-Z0-9._/-]{1,200}$/;
 const CUSTOM_DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const ENV_KEY_REGEX = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const DB_DRAFT_ID_REGEX = /^dbd_[a-f0-9]{24}$/;
+const PROJECT_DRAFT_ID_REGEX = /^pdr_[a-f0-9]{24}$/;
 const ALLOWED_PLANS = new Set(['micro', 'standard', 'pro', 'static']);
 const CONTROL_CHARS_REGEX = /[\r\n\0]/;
 
@@ -105,6 +106,20 @@ function validateSafeRelativePath(rawPath, label) {
     return null;
 }
 
+function validateHealthCheckPath(rawPath) {
+    if (rawPath === undefined || rawPath === null || String(rawPath).trim() === '') {
+        return { path: '/', error: null };
+    }
+    const cleaned = String(rawPath).trim();
+    if (!cleaned.startsWith('/') || cleaned.length > 200 || /[\s\r\n\0]/.test(cleaned)) {
+        return {
+            path: cleaned,
+            error: 'deploy.healthCheckPath must start with "/" and contain no spaces or control characters (max 200 chars).'
+        };
+    }
+    return { path: cleaned, error: null };
+}
+
 function validateRepoUrl(rawUrl) {
     if (typeof rawUrl !== 'string') return 'Repository URL is required.';
     const trimmed = rawUrl.trim();
@@ -168,7 +183,7 @@ function validateServicePayload(req, res, next) {
         return res.status(400).json({ success: false, error: 'Request payload must be a JSON object.' });
     }
 
-    const { general, build, deploy, networking, environment, operations, databaseDraftId } = req.body;
+    const { general, build, deploy, networking, environment, operations, databaseDraftId, projectDraftId } = req.body;
 
     if (!general || !build || !deploy || !networking) {
         return res.status(400).json({ success: false, error: 'Incomplete service configuration payload.' });
@@ -208,6 +223,19 @@ function validateServicePayload(req, res, next) {
         req.body.databaseDraftId = trimmedDraftId;
     } else {
         req.body.databaseDraftId = null;
+    }
+
+    if (projectDraftId !== undefined && projectDraftId !== null && String(projectDraftId).trim() !== '') {
+        const trimmedProjectDraftId = String(projectDraftId).trim();
+        if (!PROJECT_DRAFT_ID_REGEX.test(trimmedProjectDraftId)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Invalid project draft identifier.'
+            });
+        }
+        req.body.projectDraftId = trimmedProjectDraftId;
+    } else {
+        req.body.projectDraftId = null;
     }
 
     const repoError = validateRepoUrl(build.repoUrl);
@@ -273,6 +301,16 @@ function validateServicePayload(req, res, next) {
                 error: `${label} must be a single-line command up to 500 characters.`
             });
         }
+    }
+
+    if (isStatic) {
+        deploy.healthCheckPath = '/';
+    } else {
+        const hc = validateHealthCheckPath(deploy.healthCheckPath);
+        if (hc.error) {
+            return res.status(400).json({ success: false, error: hc.error });
+        }
+        deploy.healthCheckPath = hc.path;
     }
 
     const rawPort = networking.internalPort;
@@ -426,6 +464,14 @@ function validateServicePatchPayload(req, res, next) {
                 deploy[field] = cmd;
             }
         }
+
+        if (deploy.healthCheckPath !== undefined) {
+            const hc = validateHealthCheckPath(deploy.healthCheckPath);
+            if (hc.error) {
+                return res.status(400).json({ success: false, error: hc.error });
+            }
+            deploy.healthCheckPath = hc.path;
+        }
     }
 
     if (networking !== undefined) {
@@ -485,9 +531,11 @@ module.exports = {
     validateServicePayload,
     validateServicePatchPayload,
     validateServiceNameParam,
+    validateHealthCheckPath,
     isPrivateOrLocalHostname,
     validateRepoUrl,
     validateCustomDomain,
     SERVICE_NAME_REGEX,
-    CUSTOM_DOMAIN_REGEX
+    CUSTOM_DOMAIN_REGEX,
+    PROJECT_DRAFT_ID_REGEX
 };

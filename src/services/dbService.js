@@ -73,6 +73,17 @@ db.exec(`
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS project_drafts (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        service_name TEXT NOT NULL DEFAULT 'untitled-draft',
+        current_step INTEGER NOT NULL DEFAULT 1,
+        payload_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_projects_name ON projects(name);
     CREATE INDEX IF NOT EXISTS idx_projects_user_id ON projects(user_id);
     CREATE INDEX IF NOT EXISTS idx_projects_host_port ON projects(host_port);
@@ -80,6 +91,8 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
     CREATE INDEX IF NOT EXISTS idx_db_drafts_user_id ON db_drafts(user_id);
     CREATE INDEX IF NOT EXISTS idx_db_drafts_expires_at ON db_drafts(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_project_drafts_user_id ON project_drafts(user_id);
+    CREATE INDEX IF NOT EXISTS idx_project_drafts_updated_at ON project_drafts(updated_at);
 `);
 
 // Safe migration to allow host_port (and container_port) to be NULL for static sites
@@ -348,6 +361,78 @@ function consumeDbDraft(draftId, userId, serviceName = null) {
             service_name = COALESCE(?, service_name)
         WHERE id = ? AND user_id = ? AND consumed = 0 AND expires_at > ?
     `).run(serviceName, draftId, userId, nowIso);
+    return info.changes > 0;
+}
+
+// --- Project Wizard Drafts ---
+function mapProjectDraftRow(row) {
+    let payload = {};
+    try {
+        payload = JSON.parse(row.payload_json || '{}');
+    } catch (_) {
+        payload = {};
+    }
+
+    return {
+        id: row.id,
+        serviceName: row.service_name,
+        currentStep: row.current_step,
+        payload,
+        updatedAt: row.updated_at,
+        createdAt: row.created_at
+    };
+}
+
+function listProjectDraftsByUser(userId) {
+    return db.prepare(`
+        SELECT id, user_id, service_name, current_step, payload_json, updated_at, created_at
+        FROM project_drafts
+        WHERE user_id = ?
+        ORDER BY updated_at DESC
+    `).all(userId).map(mapProjectDraftRow);
+}
+
+function countProjectDraftsByUser(userId) {
+    const row = db.prepare('SELECT COUNT(*) AS cnt FROM project_drafts WHERE user_id = ?').get(userId);
+    return Number(row?.cnt || 0);
+}
+
+function getProjectDraftByIdForUser(draftId, userId) {
+    const row = db.prepare(`
+        SELECT id, user_id, service_name, current_step, payload_json, updated_at, created_at
+        FROM project_drafts
+        WHERE id = ? AND user_id = ?
+    `).get(draftId, userId);
+    return row ? mapProjectDraftRow(row) : null;
+}
+
+function upsertProjectDraft({ id, userId, serviceName, currentStep, payloadObj }) {
+    const now = new Date().toISOString();
+    const payloadJson = JSON.stringify(payloadObj || {});
+    const existing = db.prepare('SELECT id FROM project_drafts WHERE id = ? AND user_id = ?').get(id, userId);
+
+    if (existing) {
+        db.prepare(`
+            UPDATE project_drafts
+            SET service_name = ?,
+                current_step = ?,
+                payload_json = ?,
+                updated_at = ?
+            WHERE id = ? AND user_id = ?
+        `).run(serviceName, currentStep, payloadJson, now, id, userId);
+    } else {
+        db.prepare(`
+            INSERT INTO project_drafts (
+                id, user_id, service_name, current_step, payload_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+        `).run(id, userId, serviceName, currentStep, payloadJson, now);
+    }
+
+    return getProjectDraftByIdForUser(id, userId);
+}
+
+function deleteProjectDraftForUser(draftId, userId) {
+    const info = db.prepare('DELETE FROM project_drafts WHERE id = ? AND user_id = ?').run(draftId, userId);
     return info.changes > 0;
 }
 
@@ -628,6 +713,11 @@ module.exports = {
     getValidDbDraftForUser,
     attachSeedToDbDraft,
     consumeDbDraft,
+    listProjectDraftsByUser,
+    countProjectDraftsByUser,
+    getProjectDraftByIdForUser,
+    upsertProjectDraft,
+    deleteProjectDraftForUser,
     prepareDeploymentAtomic,
     appendBuildLog,
     updateProjectDeployResult,

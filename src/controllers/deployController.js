@@ -22,6 +22,11 @@ const {
     getValidDbDraftForUser,
     attachSeedToDbDraft,
     consumeDbDraft,
+    listProjectDraftsByUser,
+    countProjectDraftsByUser,
+    getProjectDraftByIdForUser,
+    upsertProjectDraft,
+    deleteProjectDraftForUser,
     prepareDeploymentAtomic,
     updateProjectDatabaseInfo,
     getProjectsByUser,
@@ -40,7 +45,6 @@ const {
     DRAFT_ID_REGEX,
     resolveSafeSqliteServiceDir,
     generateDraftCredentials,
-    buildManagedDbEnvVars,
     stageDatabaseSeedFile,
     provisionDatabaseFromDraft,
     removeSqliteServiceDir,
@@ -56,6 +60,16 @@ const {
 const { proxyToService } = require('../services/proxyService');
 
 const SERVICE_SLUG_REGEX = /^[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?$/;
+const PROJECT_DRAFT_ID_REGEX = /^pdr_[a-f0-9]{24}$/;
+const MAX_DRAFTS_PER_USER = Number(process.env.MAX_DRAFTS_PER_USER || 30);
+
+function sanitizeHealthCheckPath(raw) {
+    const val = String(raw || '/').trim();
+    if (!val || !val.startsWith('/') || val.length > 200 || /[\s\r\n\0]/.test(val)) {
+        return '/';
+    }
+    return val;
+}
 
 async function renameDirIfExists(oldDir, newDir) {
     if (!oldDir || !newDir || oldDir === newDir) return;
@@ -188,9 +202,11 @@ function buildRestoredDatabaseConfig(project, userId) {
 
 async function systemStatus(req, res) {
     const docker = await checkDockerHealth();
+    const baseDomain = String(process.env.BASE_DOMAIN || process.env.CADDY_BASE_DOMAIN || '').trim();
     res.json({
         success: true,
-        docker: { ok: docker.ok }
+        docker: { ok: docker.ok },
+        baseDomain
     });
 }
 
@@ -219,6 +235,101 @@ async function checkServiceNameAvailability(req, res, next) {
             available: !existing,
             reason: existing ? `Project name "${candidate}" is already taken.` : null
         });
+    } catch (err) {
+        next(err);
+    }
+}
+
+// --- Project Wizard Drafts ---
+async function listProjectDrafts(req, res, next) {
+    try {
+        const drafts = listProjectDraftsByUser(req.user.id);
+        res.json({ success: true, drafts });
+    } catch (err) {
+        next(err);
+    }
+}
+
+async function saveProjectDraft(req, res, next) {
+    try {
+        const userId = req.user.id;
+        const rawId = req.body?.id ? String(req.body.id).trim() : '';
+        const payloadObj = req.body?.payload;
+
+        if (!payloadObj || typeof payloadObj !== 'object' || Array.isArray(payloadObj)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Draft payload must be a valid object.'
+            });
+        }
+
+        if (rawId && !PROJECT_DRAFT_ID_REGEX.test(rawId)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Invalid project draft identifier.'
+            });
+        }
+
+        const existing = rawId ? getProjectDraftByIdForUser(rawId, userId) : null;
+        if (!existing && countProjectDraftsByUser(userId) >= MAX_DRAFTS_PER_USER) {
+            return res.status(400).json({
+                success: false,
+                error: `Maximum saved drafts limit (${MAX_DRAFTS_PER_USER}) reached. Delete an older draft first.`
+            });
+        }
+
+        const draftId = existing ? existing.id : `pdr_${crypto.randomBytes(12).toString('hex')}`;
+        const rawServiceName = String(
+            req.body?.serviceName || payloadObj.serviceName || 'untitled-draft'
+        ).trim().slice(0, 60) || 'untitled-draft';
+
+        const parsedStep = Number(req.body?.currentStep ?? payloadObj.currentStep ?? 1);
+        const currentStep = Number.isInteger(parsedStep) && parsedStep >= 1 && parsedStep <= 5
+            ? parsedStep
+            : 1;
+
+        const cleanPayload = {
+            ...payloadObj,
+            draftId,
+            currentStep
+        };
+
+        const draft = upsertProjectDraft({
+            id: draftId,
+            userId,
+            serviceName: rawServiceName,
+            currentStep,
+            payloadObj: cleanPayload
+        });
+
+        res.status(existing ? 200 : 201).json({
+            success: true,
+            draft
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
+async function deleteProjectDraft(req, res, next) {
+    try {
+        const draftId = String(req.params?.draftId || '').trim();
+        if (!PROJECT_DRAFT_ID_REGEX.test(draftId)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Invalid project draft identifier.'
+            });
+        }
+
+        const deleted = deleteProjectDraftForUser(draftId, req.user.id);
+        if (!deleted) {
+            return res.status(404).json({
+                success: false,
+                error: 'Draft not found.'
+            });
+        }
+
+        res.json({ success: true, message: 'Draft deleted.' });
     } catch (err) {
         next(err);
     }
@@ -320,7 +431,9 @@ async function createOrDeployService(req, res, next) {
     const serviceName = config.general.name;
     const userId = req.user.id;
     const computePlan = config.general.computePlan || 'standard';
+    const isStatic = computePlan === 'static';
     const draftId = config.databaseDraftId || config.database?.draftId || null;
+    const projectDraftId = config.projectDraftId ? String(config.projectDraftId).trim() : '';
 
     if (activeDeploys.has(serviceName)) {
         return res.status(409).json({
@@ -340,7 +453,7 @@ async function createOrDeployService(req, res, next) {
         }
     }
 
-    if (draftId && computePlan === 'static') {
+    if (draftId && isStatic) {
         return res.status(400).json({
             success: false,
             error: 'Static websites cannot provision a backend database.'
@@ -363,22 +476,17 @@ async function createOrDeployService(req, res, next) {
     try {
         const existingOwned = getProjectByNameForUser(serviceName, userId);
 
+        config.environment = isStatic ? {} : { ...(config.environment || {}) };
+        config.deploy = {
+            ...(config.deploy || {}),
+            healthCheckPath: isStatic ? '/' : sanitizeHealthCheckPath(config.deploy?.healthCheckPath)
+        };
+
         if (validDraft) {
             const provisioned = await provisionDatabaseFromDraft(validDraft, serviceName);
             consumeDbDraft(validDraft.id, userId, serviceName);
 
-            // Auto-inject DATABASE_URL and standard DB_* / PG* / MYSQL_* vars if not explicitly overridden
-            const managedEnv = buildManagedDbEnvVars(validDraft);
-            config.environment = { ...(config.environment || {}) };
-            for (const [key, val] of Object.entries(managedEnv)) {
-                if (
-                    config.environment[key] === undefined ||
-                    String(config.environment[key]).trim() === ''
-                ) {
-                    config.environment[key] = val;
-                }
-            }
-
+            // No auto-injection into config.environment — user configures DB env vars manually
             config.database = {
                 engine: provisioned.engine,
                 dbName: provisioned.dbName,
@@ -388,7 +496,7 @@ async function createOrDeployService(req, res, next) {
                 containerFilePath: provisioned.containerFilePath,
                 importedSeedName: provisioned.importedSeedName || null
             };
-        } else if (existingOwned && computePlan !== 'static') {
+        } else if (existingOwned && !isStatic) {
             // Preserve existing SQLite mounts AND Postgres/MySQL network identity across redeploys
             const restoredDb = buildRestoredDatabaseConfig(existingOwned, userId);
             if (restoredDb) {
@@ -410,7 +518,7 @@ async function createOrDeployService(req, res, next) {
                 branch: config.build.branch || 'main',
                 dockerfile_path: '',
                 env_json: JSON.stringify(config.environment || {}),
-                container_port: Number(config.networking.internalPort || 80),
+                container_port: isStatic ? null : Number(config.networking.internalPort || 3000),
                 host_port: allocatedPort,
                 url,
                 compute_plan: computePlan,
@@ -422,7 +530,7 @@ async function createOrDeployService(req, res, next) {
                 last_error: null,
                 updated_at: now
             }),
-            { isStatic: computePlan === 'static' }
+            { isStatic }
         );
 
         if (validDraft) {
@@ -434,6 +542,10 @@ async function createOrDeployService(req, res, next) {
                 storagePath = validDraft.db_name;
             }
             updateProjectDatabaseInfo(serviceName, validDraft.engine, storagePath);
+        }
+
+        if (projectDraftId && PROJECT_DRAFT_ID_REGEX.test(projectDraftId)) {
+            deleteProjectDraftForUser(projectDraftId, userId);
         }
 
         setImmediate(() => runDeployPipeline(serviceName, config, hostPort, existed));
@@ -519,7 +631,8 @@ async function redeployService(req, res, next) {
         };
 
         config.deploy = {
-            ...(config.deploy || {})
+            ...(config.deploy || {}),
+            healthCheckPath: isStatic ? '/' : sanitizeHealthCheckPath(config.deploy?.healthCheckPath)
         };
 
         config.networking = {
@@ -736,6 +849,9 @@ async function updateServiceSettings(req, res, next) {
         if (deploy) {
             if (deploy.preDeployCommand !== undefined) {
                 nextConfig.deploy.preDeployCommand = deploy.preDeployCommand;
+            }
+            if (deploy.healthCheckPath !== undefined && !isStatic) {
+                nextConfig.deploy.healthCheckPath = sanitizeHealthCheckPath(deploy.healthCheckPath);
             }
             if (deploy.startCommand !== undefined) {
                 if (!isStatic && !deploy.startCommand) {
@@ -1062,6 +1178,9 @@ module.exports = {
     systemStatus,
     listServices,
     checkServiceNameAvailability,
+    listProjectDrafts,
+    saveProjectDraft,
+    deleteProjectDraft,
     previewDatabaseUrl,
     uploadDatabaseSeed,
     createOrDeployService,

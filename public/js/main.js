@@ -8,7 +8,16 @@ import {
 } from './logs.js';
 import { initProjectsModule, fetchSystemStatus, fetchProjects, clearProjectsGrid } from './projects.js';
 import { initProjectDetailModule, openProjectDetail, syncDetailHeader } from './projectDetail.js';
-import { initDeployFormModule, updateRoutePreview, syncWorkloadModeUI, hideFeedback } from './deployForm.js';
+import {
+    initDeployFormModule,
+    updateRoutePreview,
+    syncWorkloadModeUI,
+    hideFeedback,
+    openNewProjectWizard,
+    loadSavedDrafts,
+    clearDraftsOnLogout,
+    saveDraftOnExitIfNeeded
+} from './deployForm.js';
 import { initUserSettingsModule, openUserSettings, syncUserSettingsInfo, applySavedPreferences } from './userSettings.js';
 import { initAuthModule, setAuthMode, showAuthGate, checkAuthOnLoad, performLogout } from './auth.js';
 
@@ -41,13 +50,6 @@ document.addEventListener('DOMContentLoaded', () => {
         openUserSettingsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
     }
 
-    function goToNewProject() {
-        closeAccountDropdown();
-        hideFeedback();
-        navigateTo('newProject', 'New Project');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-
     function navigateTo(viewName, titleText) {
         closeAccountDropdown();
         state.activeView = viewName;
@@ -57,6 +59,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (titleText && headerTitle) {
             headerTitle.textContent = titleText;
         }
+    }
+
+    function goToNewProject() {
+        closeAccountDropdown();
+        hideFeedback();
+        navigateTo('newProject', 'New Project');
+        openNewProjectWizard();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     setUnauthorizedHandler(showAuthGate);
@@ -76,7 +86,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     initDeployFormModule({
         fetchProjects,
-        openProjectDetail
+        openProjectDetail,
+        navigateTo
     });
 
     initUserSettingsModule({
@@ -93,7 +104,7 @@ document.addEventListener('DOMContentLoaded', () => {
             syncWorkloadModeUI();
             syncUserSettingsInfo();
             await fetchSystemStatus();
-            await fetchProjects();
+            await Promise.all([fetchProjects(), loadSavedDrafts()]);
         },
         onPollTick: async () => {
             if (isBuildWatchActive()) return;
@@ -103,6 +114,7 @@ document.addEventListener('DOMContentLoaded', () => {
             closeAccountDropdown();
             clearProjectsGrid();
             clearAllLogTerminals();
+            clearDraftsOnLogout();
             hideFeedback();
         }
     });
@@ -110,16 +122,20 @@ document.addEventListener('DOMContentLoaded', () => {
     // Global navigation buttons
     document.getElementById('brandHomeBtn')?.addEventListener('click', () => {
         if (!state.currentUser) return;
+        saveDraftOnExitIfNeeded();
         state.activeDetailProject = null;
         state.containerLogsLoaded = false;
         syncBuildWatch();
         navigateTo('dashboard', 'Deployment Workspace');
+        loadSavedDrafts();
     });
 
     document.getElementById('openNewProjectBtn')?.addEventListener('click', goToNewProject);
 
     document.getElementById('backFromNewProjectBtn')?.addEventListener('click', () => {
+        saveDraftOnExitIfNeeded();
         navigateTo('dashboard', 'Deployment Workspace');
+        loadSavedDrafts();
         window.scrollTo({ top: 0, behavior: 'smooth' });
     });
 

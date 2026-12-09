@@ -6,6 +6,8 @@ export const state = {
     autoPollEnabled: true,
     activeView: 'auth', // 'auth' | 'dashboard' | 'newProject' | 'projectDetail' | 'userSettings'
     cachedProjects: [],
+    cachedDrafts: [],
+    baseDomain: '',
     projectSearchQuery: '',
     activeDetailProject: null,
     activeDetailSection: 'logs', // 'logs' | 'metrics' | 'settings'
