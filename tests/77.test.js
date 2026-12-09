@@ -1,35 +1,45 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const path = require('path');
+const { app } = require('../server');
 
-const serverPath = path.resolve(__dirname, '../server.js');
+const EXPECTED_CSP =
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'";
 
-test('[SECURITY #77] Control panel sets Content-Security-Policy and conditional HSTS headers', async (t) => {
-    const src = fs.readFileSync(serverPath, 'utf8');
+test('[SECURITY #77] Control panel sends Content-Security-Policy, hardening headers & conditional HSTS over HTTP', async (t) => {
+    const prevCaddyHttps = process.env.CADDY_HTTPS;
+    const server = await new Promise((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
-    await t.test('Sets strict Content-Security-Policy header for the control panel', () => {
-        const expectedCsp =
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'";
-
-        assert.match(src, /Content-Security-Policy/i, 'Missing Content-Security-Policy header in server.js');
-        assert.ok(
-            src.includes(expectedCsp),
-            `Expected exact Content-Security-Policy value: ${expectedCsp}`
-        );
+    t.after(async () => {
+        if (prevCaddyHttps === undefined) delete process.env.CADDY_HTTPS;
+        else process.env.CADDY_HTTPS = prevCaddyHttps;
+        await new Promise((resolve) => server.close(resolve));
     });
 
-    await t.test('Sets Strict-Transport-Security only when process.env.CADDY_HTTPS === "true"', () => {
-        assert.match(src, /Strict-Transport-Security/i, 'Missing Strict-Transport-Security header in server.js');
-        assert.match(
-            src,
-            /max-age=31536000;\s*includeSubDomains/,
-            'Expected HSTS value "max-age=31536000; includeSubDomains"'
-        );
-        assert.match(
-            src,
-            /CADDY_HTTPS\s*===\s*['"]true['"]/,
-            'Expected HSTS header to be guarded by process.env.CADDY_HTTPS === "true"'
+    await t.test('Returns strict CSP and security headers without HSTS when CADDY_HTTPS is not true', async () => {
+        process.env.CADDY_HTTPS = 'false';
+
+        const res = await fetch(`${baseUrl}/api/auth/me`);
+
+        assert.equal(res.headers.get('content-security-policy'), EXPECTED_CSP);
+        assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(res.headers.get('x-frame-options'), 'DENY');
+        assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+        assert.equal(res.headers.get('x-powered-by'), null);
+        assert.equal(res.headers.get('strict-transport-security'), null);
+    });
+
+    await t.test('Returns Strict-Transport-Security when CADDY_HTTPS === "true"', async () => {
+        process.env.CADDY_HTTPS = 'true';
+
+        const res = await fetch(`${baseUrl}/api/auth/me`);
+
+        assert.equal(res.headers.get('content-security-policy'), EXPECTED_CSP);
+        assert.equal(
+            res.headers.get('strict-transport-security'),
+            'max-age=31536000; includeSubDomains'
         );
     });
 });

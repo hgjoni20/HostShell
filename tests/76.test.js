@@ -1,44 +1,170 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const path = require('path');
+const express = require('express');
 
-const authRoutesPath = path.resolve(__dirname, '../src/routes/authRoutes.js');
-const deployRoutesPath = path.resolve(__dirname, '../src/routes/deployRoutes.js');
+const rateLimitPath = require.resolve('../src/middlewares/rateLimit');
+const deployRoutesPath = require.resolve('../src/routes/deployRoutes');
+const authRoutesPath = require.resolve('../src/routes/authRoutes');
+const authMiddlewarePath = require.resolve('../src/middlewares/authMiddleware');
+const deployControllerPath = require.resolve('../src/controllers/deployController');
 
-test('[SECURITY #76] Shared rate limiter with periodic cleanup and route coverage', async (t) => {
-    const authSrc = fs.readFileSync(authRoutesPath, 'utf8');
-    const deploySrc = fs.readFileSync(deployRoutesPath, 'utf8');
+const { createRateLimit } = require(rateLimitPath);
 
-    await t.test('Shared rateLimit middleware exists with periodic prune and timer.unref()', () => {
-        const candidates = [
-            path.resolve(__dirname, '../src/middlewares/rateLimit.js'),
-            path.resolve(__dirname, '../src/middlewares/rateLimiter.js')
+test('[SECURITY #76] Shared rate limiter enforcement, cleanup timer unref() & route coverage', async (t) => {
+    await t.test('createRateLimit enforces 429 per IP, resets after window, and calls unref() on cleanup interval', async (sub) => {
+        const origSetInterval = global.setInterval;
+        let unrefCalled = false;
+        let capturedTimer = null;
+
+        global.setInterval = (...args) => {
+            const timer = origSetInterval(...args);
+            capturedTimer = timer;
+            const origUnref = timer.unref.bind(timer);
+            timer.unref = () => {
+                unrefCalled = true;
+                return origUnref();
+            };
+            return timer;
+        };
+
+        let limiter;
+        try {
+            limiter = createRateLimit(2, 120, { cleanupIntervalMs: 50 });
+        } finally {
+            global.setInterval = origSetInterval;
+        }
+
+        sub.after(() => {
+            if (capturedTimer) clearInterval(capturedTimer);
+        });
+
+        assert.equal(unrefCalled, true, 'Cleanup interval timer must call .unref()');
+
+        const invoke = (ip) => {
+            let nextCalled = false;
+            let statusCode = 200;
+            let jsonBody = null;
+            limiter(
+                { ip },
+                {
+                    status(code) { statusCode = code; return this; },
+                    json(body) { jsonBody = body; return this; }
+                },
+                () => { nextCalled = true; }
+            );
+            return { nextCalled, statusCode, jsonBody };
+        };
+
+        assert.equal(invoke('10.0.0.1').nextCalled, true);
+        assert.equal(invoke('10.0.0.1').nextCalled, true);
+
+        const blocked = invoke('10.0.0.1');
+        assert.equal(blocked.nextCalled, false);
+        assert.equal(blocked.statusCode, 429);
+
+        // Separate IP must not be affected
+        assert.equal(invoke('10.0.0.2').nextCalled, true);
+
+        // After window expires, IP 10.0.0.1 is allowed again
+        await new Promise((r) => setTimeout(r, 150));
+        assert.equal(invoke('10.0.0.1').nextCalled, true);
+    });
+
+    await t.test('deployRoutes enforces rate limiting on check-name, rename, and restart, and authRoutes uses shared createRateLimit', async (sub) => {
+        let rateLimitFactoryCalls = 0;
+
+        const okHandler = (_req, res) => res.json({ success: true });
+        const stubController = {
+            systemStatus: okHandler,
+            listServices: okHandler,
+            checkServiceNameAvailability: okHandler,
+            listProjectDrafts: okHandler,
+            saveProjectDraft: okHandler,
+            deleteProjectDraft: okHandler,
+            previewDatabaseUrl: okHandler,
+            uploadDatabaseSeed: okHandler,
+            createOrDeployService: okHandler,
+            restartService: okHandler,
+            redeployService: okHandler,
+            setMaintenanceMode: okHandler,
+            updateServiceSettings: okHandler,
+            renameService: okHandler,
+            deleteService: okHandler,
+            fetchBuildLogs: okHandler,
+            fetchLogs: okHandler,
+            checkContainersEndpoint: okHandler
+        };
+
+        const mocks = new Map([
+            [rateLimitPath, {
+                createRateLimit: (_max, _windowMs, opts) => {
+                    rateLimitFactoryCalls++;
+                    // Clamp maxRequests to 2 so HTTP tests verify 429 immediately
+                    return createRateLimit(2, 60_000, opts);
+                }
+            }],
+            [authMiddlewarePath, {
+                requireAuth: (req, _res, next) => {
+                    req.user = { id: 1, email: 'tester@example.com' };
+                    next();
+                }
+            }],
+            [deployControllerPath, stubController]
+        ]);
+
+        const saved = new Map();
+        for (const p of [...mocks.keys(), deployRoutesPath, authRoutesPath]) {
+            saved.set(p, require.cache[p]);
+        }
+        for (const [p, exportsObj] of mocks.entries()) {
+            require.cache[p] = { id: p, filename: p, loaded: true, exports: exportsObj };
+        }
+        delete require.cache[deployRoutesPath];
+        delete require.cache[authRoutesPath];
+
+        sub.after(() => {
+            for (const [p, orig] of saved.entries()) {
+                if (orig) require.cache[p] = orig;
+                else delete require.cache[p];
+            }
+        });
+
+        const deployRoutes = require(deployRoutesPath);
+        const deployFactoryCalls = rateLimitFactoryCalls;
+        require(authRoutesPath);
+        assert.ok(rateLimitFactoryCalls > deployFactoryCalls, 'authRoutes must use shared createRateLimit');
+
+        const app = express();
+        app.set('trust proxy', 1);
+        app.use(express.json());
+        app.use('/api', deployRoutes);
+
+        const server = await new Promise((resolve) => {
+            const s = app.listen(0, '127.0.0.1', () => resolve(s));
+        });
+        sub.after(() => new Promise((resolve) => server.close(resolve)));
+
+        const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+        const cases = [
+            { method: 'GET', path: '/api/services/check-name?name=demo-app', ip: '203.0.113.10' },
+            { method: 'PATCH', path: '/api/services/demo-app/rename', ip: '203.0.113.11', body: { newName: 'demo-app-2' } },
+            { method: 'POST', path: '/api/services/demo-app/restart', ip: '203.0.113.12' }
         ];
-        const found = candidates.find((p) => fs.existsSync(p));
-        assert.ok(found, 'Expected a shared rate limit middleware in src/middlewares/');
 
-        const mwSrc = fs.readFileSync(found, 'utf8');
-        assert.match(mwSrc, /setInterval\s*\(/, 'Expected periodic cleanup via setInterval');
-        assert.match(mwSrc, /\.unref\s*\(\)/, 'Expected interval handle .unref() so event loop is not blocked');
-    });
+        for (const c of cases) {
+            const send = () => fetch(`${baseUrl}${c.path}`, {
+                method: c.method,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-Forwarded-For': c.ip
+                },
+                body: c.body ? JSON.stringify(c.body) : undefined
+            });
 
-    await t.test('authRoutes and deployRoutes do not keep unbounded local hits Map', () => {
-        assert.doesNotMatch(authSrc, /new\s+Map\s*\(\)/, 'authRoutes should use shared rate limiter instead of local Map');
-        assert.doesNotMatch(deploySrc, /new\s+Map\s*\(\)/, 'deployRoutes should use shared rate limiter instead of local Map');
-    });
-
-    await t.test('deployRoutes applies rate limiting to check-name, rename, and restart routes', () => {
-        const checkNameLine = deploySrc.split(/\r?\n/).find((l) => l.includes('/services/check-name'));
-        const renameLine = deploySrc.split(/\r?\n/).find((l) => l.includes('/services/:name/rename'));
-        const restartLine = deploySrc.split(/\r?\n/).find((l) => l.includes('/services/:name/restart'));
-
-        assert.ok(checkNameLine, 'Missing /services/check-name route in deployRoutes.js');
-        assert.ok(renameLine, 'Missing /services/:name/rename route in deployRoutes.js');
-        assert.ok(restartLine, 'Missing /services/:name/restart route in deployRoutes.js');
-
-        assert.match(checkNameLine, /RateLimit|rateLimit/i, 'Expected rate limit on /services/check-name');
-        assert.match(renameLine, /RateLimit|rateLimit/i, 'Expected rate limit on /services/:name/rename');
-        assert.match(restartLine, /RateLimit|rateLimit/i, 'Expected rate limit on /services/:name/restart');
+            assert.equal((await send()).status, 200, `${c.method} ${c.path} #1 should pass`);
+            assert.equal((await send()).status, 200, `${c.method} ${c.path} #2 should pass`);
+            assert.equal((await send()).status, 429, `${c.method} ${c.path} #3 must return 429`);
+        }
     });
 });

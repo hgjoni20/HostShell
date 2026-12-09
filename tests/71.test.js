@@ -3,75 +3,118 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const cp = require('child_process');
+const { EventEmitter } = require('events');
+const { PassThrough } = require('stream');
 
-const builderPath = path.resolve(__dirname, '../src/services/docker/builder.js');
+const builderPath = require.resolve('../src/services/docker/builder');
 const builder = require(builderPath);
 
 test('[SECURITY #71] Docker build resource limits, non-root Dockerfile & safe resolveNodeVersion', async (t) => {
-    await t.test('runDockerBuild enforces --memory and CPU quota limits', () => {
-        const src = fs.readFileSync(builderPath, 'utf8');
-        assert.match(src, /--memory/, 'Missing --memory limit in docker build arguments');
-        assert.match(src, /--cpu-period/, 'Missing --cpu-period limit in docker build arguments');
-        assert.match(src, /--cpu-quota/, 'Missing --cpu-quota limit in docker build arguments');
+    await t.test('runDockerBuild passes --memory, --cpu-period and --cpu-quota args matching compute plan', async (sub) => {
+        const origSpawn = cp.spawn;
+        const origCached = require.cache[builderPath];
+        const prevMem = process.env.DOCKER_BUILD_MEMORY;
+        const prevCpus = process.env.DOCKER_BUILD_CPUS;
+        const calls = [];
+
+        delete process.env.DOCKER_BUILD_MEMORY;
+        delete process.env.DOCKER_BUILD_CPUS;
+
+        cp.spawn = (cmd, args) => {
+            calls.push({ cmd, args: [...args] });
+            const child = new EventEmitter();
+            child.stdout = new PassThrough();
+            child.stderr = new PassThrough();
+            child.kill = () => {};
+            queueMicrotask(() => child.emit('close', 0));
+            return child;
+        };
+
+        sub.after(() => {
+            cp.spawn = origSpawn;
+            if (prevMem === undefined) delete process.env.DOCKER_BUILD_MEMORY;
+            else process.env.DOCKER_BUILD_MEMORY = prevMem;
+            if (prevCpus === undefined) delete process.env.DOCKER_BUILD_CPUS;
+            else process.env.DOCKER_BUILD_CPUS = prevCpus;
+            if (origCached) require.cache[builderPath] = origCached;
+            else delete require.cache[builderPath];
+        });
+
+        delete require.cache[builderPath];
+        const freshBuilder = require(builderPath);
+
+        await freshBuilder.runDockerBuild('minipaas/demo:latest', '/tmp/fake-build', () => {}, 'micro');
+        await freshBuilder.runDockerBuild('minipaas/pro:latest', '/tmp/fake-build', () => {}, 'pro');
+
+        assert.equal(calls.length, 2);
+        assert.equal(calls[0].cmd, 'docker');
+        assert.deepEqual(calls[0].args, [
+            'build',
+            '--memory', '256m',
+            '--cpu-period', '100000',
+            '--cpu-quota', '50000',
+            '-t', 'minipaas/demo:latest',
+            '/tmp/fake-build'
+        ]);
+        assert.deepEqual(calls[1].args, [
+            'build',
+            '--memory', '1024m',
+            '--cpu-period', '100000',
+            '--cpu-quota', '200000',
+            '-t', 'minipaas/pro:latest',
+            '/tmp/fake-build'
+        ]);
     });
 
     await t.test('generateDockerfile uses COPY --chown=node:node and switches to USER node before CMD', () => {
-        const src = fs.readFileSync(builderPath, 'utf8');
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-71-df-'));
+        try {
+            fs.writeFileSync(
+                path.join(tmpDir, 'package.json'),
+                JSON.stringify({ name: 'demo', scripts: { start: 'node index.js' } })
+            );
+            const dockerfilePath = builder.generateDockerfile(tmpDir, {
+                general: { name: 'demo', computePlan: 'standard' },
+                build: { buildCommand: 'npm ci' },
+                deploy: { startCommand: 'npm start' },
+                networking: { internalPort: 3000 }
+            });
 
-        if (typeof builder.generateDockerfile === 'function') {
-            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-71-df-'));
-            try {
-                fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo', scripts: { start: 'node index.js' } }));
-                const out = builder.generateDockerfile(tmpDir, {
-                    general: { name: 'demo', computePlan: 'standard' },
-                    build: { buildCommand: '' },
-                    deploy: { startCommand: 'npm start' },
-                    networking: { internalPort: 3000 }
-                });
-                const dockerfileContent = typeof out === 'string' && fs.existsSync(out)
-                    ? fs.readFileSync(out, 'utf8')
-                    : String(out || fs.readFileSync(path.join(tmpDir, 'Dockerfile'), 'utf8'));
-
-                assert.match(dockerfileContent, /COPY\s+--chown=node:node\s+\.\s+\./, 'Missing COPY --chown=node:node . .');
-                const userIdx = dockerfileContent.indexOf('USER node');
-                const cmdIdx = dockerfileContent.indexOf('CMD');
-                assert.ok(userIdx !== -1, 'Missing USER node in generated Dockerfile');
-                assert.ok(cmdIdx !== -1 && userIdx < cmdIdx, 'USER node must appear before CMD');
-            } finally {
-                fs.rmSync(tmpDir, { recursive: true, force: true });
-            }
-        } else {
-            assert.match(src, /COPY\s+--chown=node:node\s+\.\s+\./, 'Missing COPY --chown=node:node . . in builder.js');
-            assert.match(src, /USER\s+node/, 'Missing USER node in builder.js');
+            const dockerfileContent = fs.readFileSync(dockerfilePath, 'utf8');
+            assert.match(dockerfileContent, /COPY\s+--chown=node:node\s+\.\s+\./, 'Missing COPY --chown=node:node . .');
+            const userIdx = dockerfileContent.indexOf('USER node');
+            const buildIdx = dockerfileContent.indexOf('RUN npm ci');
+            const cmdIdx = dockerfileContent.indexOf('CMD');
+            assert.ok(userIdx !== -1, 'Missing USER node in generated Dockerfile');
+            assert.ok(buildIdx !== -1 && userIdx < buildIdx, 'USER node must appear before user build commands');
+            assert.ok(cmdIdx !== -1 && userIdx < cmdIdx, 'USER node must appear before CMD');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
 
-    await t.test('resolveNodeVersion blocks symlinks (lstatSync) and files larger than 64 KB', () => {
-        const src = fs.readFileSync(builderPath, 'utf8');
-        assert.match(src, /lstatSync/, 'resolveNodeVersion must use fs.lstatSync to reject symlinks');
+    await t.test('resolveNodeVersion reads valid .nvmrc while blocking symlinks and files larger than 64 KB', () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-71-node-'));
+        const outsideFile = path.join(os.tmpdir(), `hs-71-outside-${Date.now()}.txt`);
+        try {
+            // 1) Valid .nvmrc works normally
+            fs.writeFileSync(path.join(tmpDir, '.nvmrc'), 'v20.11.1\n', 'utf8');
+            assert.equal(builder.resolveNodeVersion(tmpDir), '20.11.1');
 
-        if (typeof builder.resolveNodeVersion === 'function') {
-            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-71-node-'));
-            const outsideFile = path.join(os.tmpdir(), `hs-71-outside-${Date.now()}.txt`);
-            try {
-                // 1) Symlink test: .nvmrc pointing outside the repo
-                fs.writeFileSync(outsideFile, '18\n', 'utf8');
-                fs.symlinkSync(outsideFile, path.join(tmpDir, '.nvmrc'));
+            // 2) Symlink pointing outside repo must be rejected (falls back to default 22)
+            fs.unlinkSync(path.join(tmpDir, '.nvmrc'));
+            fs.writeFileSync(outsideFile, '18\n', 'utf8');
+            fs.symlinkSync(outsideFile, path.join(tmpDir, '.nvmrc'));
+            assert.equal(builder.resolveNodeVersion(tmpDir), '22');
 
-                const fromSymlink = builder.resolveNodeVersion(tmpDir);
-                assert.notEqual(String(fromSymlink), '18', 'resolveNodeVersion followed a symlinked .nvmrc');
-
-                // 2) Oversized file test: .nvmrc > 64 KB
-                fs.unlinkSync(path.join(tmpDir, '.nvmrc'));
-                const hugeContent = '18\n' + ' '.repeat(70 * 1024);
-                fs.writeFileSync(path.join(tmpDir, '.nvmrc'), hugeContent, 'utf8');
-
-                const fromHuge = builder.resolveNodeVersion(tmpDir);
-                assert.notEqual(String(fromHuge), '18', 'resolveNodeVersion read a file larger than 64 KB');
-            } finally {
-                fs.rmSync(tmpDir, { recursive: true, force: true });
-                fs.rmSync(outsideFile, { force: true });
-            }
+            // 3) Oversized file (> 64 KB) must be rejected
+            fs.unlinkSync(path.join(tmpDir, '.nvmrc'));
+            fs.writeFileSync(path.join(tmpDir, '.nvmrc'), '18\n' + ' '.repeat(70 * 1024), 'utf8');
+            assert.equal(builder.resolveNodeVersion(tmpDir), '22');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+            fs.rmSync(outsideFile, { force: true });
         }
     });
 });

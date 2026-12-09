@@ -3,8 +3,9 @@ process.env.CADDY_IN_DOCKER = 'false';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
-const fs = require('fs');
-const path = require('path');
+const Module = require('node:module');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
 const express = require('express');
 const { proxyToService } = require('../src/services/proxyService');
 const {
@@ -13,6 +14,8 @@ const {
     updateProjectMaintenance
 } = require('../src/services/dbService');
 const { stageDatabaseSeedFile } = require('../src/services/dbProvisionService');
+
+const gitServicePath = require.resolve('../src/services/gitService');
 
 test('[SECURITY #2 & #11] Proxy /preview/:name strips auth headers and enforces 503 Maintenance', async (t) => {
     let receivedHeaders = {};
@@ -98,9 +101,60 @@ test('[SECURITY #3] SQLite seed import rejects .sql files containing ATTACH DATA
     );
 });
 
-test('[SECURITY #5 & #10] gitService.js blocks redirects and avoids leaking full process.env', () => {
-    const src = fs.readFileSync(path.resolve(__dirname, '../src/services/gitService.js'), 'utf8');
-    assert.match(src, /protocol\.allow=never/, 'Missing protocol.allow=never in gitService.js');
-    assert.match(src, /http\.followRedirects=false/, 'Missing http.followRedirects=false in gitService.js');
-    assert.doesNotMatch(src, /\.\.\.process\.env/, 'gitService.js must not spread full process.env');
+test('[SECURITY #5 & #10] cloneRepository enforces git protocol/redirect guards and isolates process.env', async (t) => {
+    const canaryKey = 'HOSTSHELL_GIT_CANARY_SECRET';
+    process.env[canaryKey] = 'never-leak-this-secret';
+
+    const origCached = require.cache[gitServicePath];
+    const origLoad = Module._load;
+    let capturedCall = null;
+
+    t.after(() => {
+        delete process.env[canaryKey];
+        if (origCached) require.cache[gitServicePath] = origCached;
+        else delete require.cache[gitServicePath];
+    });
+
+    delete require.cache[gitServicePath];
+    Module._load = function patchedLoad(request) {
+        if (request === 'child_process') {
+            return {
+                spawn(cmd, args, options) {
+                    capturedCall = { cmd, args: [...args], options };
+                    const child = new EventEmitter();
+                    child.stdout = new PassThrough();
+                    child.stderr = new PassThrough();
+                    queueMicrotask(() => child.emit('close', 1));
+                    return child;
+                }
+            };
+        }
+        return origLoad.apply(this, arguments);
+    };
+
+    let cloneRepository;
+    try {
+        ({ cloneRepository } = require(gitServicePath));
+    } finally {
+        Module._load = origLoad;
+    }
+
+    await assert.rejects(
+        () => cloneRepository('sec-git-svc', 'https://example.com/org/repo.git', 'main')
+    );
+
+    assert.ok(capturedCall, 'Expected spawn("git") to be invoked');
+    assert.equal(capturedCall.cmd, 'git');
+    assert.ok(
+        capturedCall.args.some((arg) => arg.includes('protocol.allow=never')),
+        `Expected protocol.allow=never in git args, got: ${capturedCall.args.join(' ')}`
+    );
+    assert.ok(
+        capturedCall.args.some((arg) => arg.includes('http.followRedirects=false')),
+        `Expected http.followRedirects=false in git args, got: ${capturedCall.args.join(' ')}`
+    );
+
+    const passedEnv = capturedCall.options?.env || {};
+    assert.equal(Object.prototype.hasOwnProperty.call(passedEnv, canaryKey), false, 'Host env key leaked into git subprocess');
+    assert.equal(Object.values(passedEnv).includes('never-leak-this-secret'), false, 'Host env secret leaked into git subprocess');
 });

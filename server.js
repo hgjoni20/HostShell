@@ -68,23 +68,27 @@ app.use('/api', deployRoutes);
 
 app.use(errorHandler);
 
-const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`HostShell listening on http://0.0.0.0:${PORT}`);
-    startContainerMonitor(30000);
+if (require.main === module) {
+    const server = app.listen(PORT, '0.0.0.0', () => {
+        console.log(`HostShell listening on http://0.0.0.0:${PORT}`);
+        startContainerMonitor(30000);
 
-    const parsedHours = parseInt(process.env.BACKUP_INTERVAL_HOURS || '24', 10);
-    const backupHours = Number.isFinite(parsedHours) && parsedHours > 0 ? parsedHours : 24;
-    startBackupScheduler(backupHours * 60 * 60 * 1000);
+        const parsedHours = parseInt(process.env.BACKUP_INTERVAL_HOURS || '24', 10);
+        const backupHours = Number.isFinite(parsedHours) && parsedHours > 0 ? parsedHours : 24;
+        startBackupScheduler(backupHours * 60 * 60 * 1000);
 
-    startClientBackupScheduler();
-    startDockerCleanupScheduler();
-});
+        startClientBackupScheduler();
+        startDockerCleanupScheduler();
+    });
 
-function handleShutdown() {
-    stopClientBackupScheduler();
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 5000).unref();
+    function handleShutdown() {
+        stopClientBackupScheduler();
+        server.close(() => process.exit(0));
+        setTimeout(() => process.exit(0), 5000).unref();
+    }
+
+    process.on('SIGTERM', handleShutdown);
+    process.on('SIGINT', handleShutdown);
 }
 
-process.on('SIGTERM', handleShutdown);
-process.on('SIGINT', handleShutdown);
+module.exports = { app };
