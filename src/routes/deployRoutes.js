@@ -8,6 +8,9 @@ const {
     systemStatus,
     listServices,
     checkServiceNameAvailability,
+    listProjectDrafts,
+    saveProjectDraft,
+    deleteProjectDraft,
     previewDatabaseUrl,
     uploadDatabaseSeed,
     createOrDeployService,
@@ -23,6 +26,7 @@ const {
 } = require('../controllers/deployController');
 
 const deployRateLimit = createRateLimit(15, 5 * 60 * 1000);
+const draftRateLimit = createRateLimit(60, 5 * 60 * 1000);
 const dbPreviewRateLimit = createRateLimit(20, 5 * 60 * 1000);
 const dbSeedUploadRateLimit = createRateLimit(20, 5 * 60 * 1000);
 const checkNameRateLimit = createRateLimit(60, 5 * 60 * 1000);
@@ -47,6 +51,9 @@ function handleRawUploadErrors(err, req, res, next) {
 router.use(requireAuth);
 
 router.get('/system/status', systemStatus);
+router.get('/drafts', listProjectDrafts);
+router.post('/drafts', draftRateLimit, saveProjectDraft);
+router.delete('/drafts/:draftId', draftRateLimit, deleteProjectDraft);
 router.post('/databases/preview-url', dbPreviewRateLimit, previewDatabaseUrl);
 router.post(
     '/databases/drafts/:draftId/seed',

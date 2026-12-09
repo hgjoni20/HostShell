@@ -1,0 +1,194 @@
+/* Deployment Wizard, Drafts & Bulk .env */
+.draft-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.85rem;
+    flex-wrap: wrap;
+    padding: 0.7rem 1rem;
+    margin-bottom: 1.15rem;
+    border-radius: 4px;
+    border: 1px solid rgba(139, 92, 246, 0.35);
+    background: rgba(139, 92, 246, 0.1);
+    color: var(--text-primary);
+    font-size: 13px;
+}
+
+.wizard-stepper {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 1.25rem;
+}
+
+.wizard-step-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem 0.85rem;
+    border-radius: 4px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-panel);
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.wizard-step-pill:hover {
+    color: var(--text-primary);
+    border-color: var(--border-focus);
+}
+
+.wizard-step-pill .step-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 3px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--bg-prefix);
+    color: var(--text-secondary);
+}
+
+.wizard-step-pill.active {
+    color: var(--text-primary);
+    border-color: var(--accent-purple);
+    background: rgba(139, 92, 246, 0.14);
+}
+
+.wizard-step-pill.active .step-num {
+    background: var(--accent-purple);
+    color: var(--text-primary);
+}
+
+.wizard-step-pill.completed {
+    color: var(--text-primary);
+    border-color: rgba(16, 185, 129, 0.35);
+}
+
+.wizard-step-pill.completed .step-num {
+    background: rgba(16, 185, 129, 0.16);
+    color: #6ee7b7;
+}
+
+.wizard-actions-bar {
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+
+.wizard-actions-left,
+.wizard-actions-right {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+}
+
+/* ENV Toolbar & Bulk Paste */
+.env-toolbar {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.85rem;
+    flex-wrap: wrap;
+}
+
+.env-toolbar-actions {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.bulk-env-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 0.85rem 1rem;
+    border-radius: 4px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-input);
+}
+
+.bulk-env-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+
+/* Step 5 Pre-Deploy Summary */
+.wizard-review-box {
+    padding: 1.15rem 1.5rem;
+    border-top: 1px solid var(--border-subtle);
+    background: rgba(255, 255, 255, 0.015);
+}
+
+.wizard-review-title {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    margin-bottom: 0.8rem;
+}
+
+.wizard-review-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 0.7rem 1.1rem;
+}
+
+.wizard-review-item {
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    padding: 0.65rem 0.8rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.wizard-review-item .review-label {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-muted);
+    text-transform: uppercase;
+}
+
+.wizard-review-item .review-value {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    color: var(--text-primary);
+    word-break: break-word;
+}
+
+/* Draft Cards in Dashboard */
+.draft-tile {
+    cursor: default;
+}
+
+.draft-tile:hover {
+    border-color: var(--border-focus);
+    background: var(--bg-input);
+}
+
+.draft-tile-actions {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--border-subtle);
+}
+
+@media (max-width: 900px) {
+    .wizard-review-grid {
+        grid-template-columns: 1fr;
+    }
+}

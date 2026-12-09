@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { execFile, spawn } = require('child_process');
 const { promisify } = require('util');
 const Database = require('better-sqlite3');
@@ -25,8 +26,8 @@ const DB_IMPORT_TIMEOUT_MS = Number(process.env.DB_IMPORT_TIMEOUT_MS || 90000); 
 
 const ALLOWED_SEED_EXTS = {
     sqlite: new Set(['.db', '.sqlite', '.sqlite3', '.sql']),
-    postgres: new Set(['.sql', '.dump', '.backup']),
-    mysql: new Set(['.sql'])
+    postgres: new Set(['.sql', '.sql.gz', '.dump', '.backup']),
+    mysql: new Set(['.sql', '.sql.gz'])
 };
 
 const FORBIDDEN_SQLITE_PATTERNS = [
@@ -72,6 +73,14 @@ function assertSafeIdentifier(val, label) {
 
 function escapeSqlLiteral(val) {
     return String(val).replace(/'/g, "''");
+}
+
+function resolveSeedExtension(fileName) {
+    const lower = String(fileName || '').toLowerCase();
+    if (lower.endsWith('.sql.gz')) {
+        return '.sql.gz';
+    }
+    return path.extname(lower);
 }
 
 function getPostgresAdminConfig() {
@@ -678,7 +687,7 @@ async function stageDatabaseSeedFile({ draftId, engine, originalName, buffer }) 
     }
 
     const safeOriginalName = sanitizeOriginalSeedFilename(originalName);
-    const ext = path.extname(safeOriginalName).toLowerCase();
+    const ext = resolveSeedExtension(safeOriginalName);
 
     if (!ext || !allowedExts.has(ext)) {
         const list = Array.from(allowedExts).join(', ');
@@ -715,7 +724,11 @@ async function stageDatabaseSeedFile({ draftId, engine, originalName, buffer }) 
         } else if (engine === 'postgres' && (ext === '.dump' || ext === '.backup')) {
             const magic = buffer.subarray(0, 5).toString('ascii');
             if (magic !== 'PGDMP') {
-                throw createHttpError('Invalid PostgreSQL custom dump file (expected PGDMP format or .sql).', 400);
+                throw createHttpError('Invalid PostgreSQL custom dump file (expected PGDMP format or .sql/.sql.gz).', 400);
+            }
+        } else if (ext === '.sql.gz') {
+            if (buffer.length < 2 || buffer[0] !== 0x1f || buffer[1] !== 0x8b) {
+                throw createHttpError('Invalid .sql.gz file: missing GZIP header.', 400);
             }
         } else if (ext === '.sql') {
             if (buffer.includes(0x00)) {
@@ -741,19 +754,35 @@ function runDockerImportStream(dockerArgs, seedFilePath, label, timeoutMs = DB_I
     return new Promise((resolve, reject) => {
         const child = spawn('docker', dockerArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
         const stream = fs.createReadStream(seedFilePath);
+        const isGzipped = String(seedFilePath).toLowerCase().endsWith('.sql.gz');
+        const gunzip = isGzipped ? zlib.createGunzip() : null;
 
         let stderr = '';
         let timedOut = false;
+        let settled = false;
 
-        const cleanupStream = () => {
+        const finish = (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            cleanupStreams();
+            if (err) reject(err);
+            else resolve();
+        };
+
+        const cleanupStreams = () => {
             stream.removeAllListeners();
             stream.destroy();
+            if (gunzip) {
+                gunzip.removeAllListeners();
+                gunzip.destroy();
+            }
         };
 
         const timer = setTimeout(() => {
             timedOut = true;
-            cleanupStream();
             child.kill('SIGKILL');
+            finish(new Error(`${label} seed import timed out after ${timeoutMs}ms.`));
         }, timeoutMs);
 
         child.stderr.on('data', (chunk) => {
@@ -763,36 +792,39 @@ function runDockerImportStream(dockerArgs, seedFilePath, label, timeoutMs = DB_I
         });
 
         child.on('error', (err) => {
-            clearTimeout(timer);
-            cleanupStream();
-            reject(new Error(`Failed to start ${label} import: ${err.message}`));
+            finish(new Error(`Failed to start ${label} import: ${err.message}`));
         });
 
         stream.on('error', (err) => {
-            clearTimeout(timer);
-            cleanupStream();
             child.kill('SIGKILL');
-            reject(new Error(`Failed to read staged seed file: ${err.message}`));
+            finish(new Error(`Failed to read staged seed file: ${err.message}`));
         });
+
+        if (gunzip) {
+            gunzip.on('error', (err) => {
+                child.kill('SIGKILL');
+                finish(new Error(`Failed to decompress .sql.gz seed file: ${err.message}`));
+            });
+        }
 
         child.stdin.on('error', () => {
             // Process may exit early on SQL syntax error; handled on close
         });
 
         child.on('close', (code) => {
-            clearTimeout(timer);
-            cleanupStream();
-            if (timedOut) {
-                return reject(new Error(`${label} seed import timed out after ${timeoutMs}ms.`));
-            }
+            if (timedOut) return;
             if (code !== 0) {
                 const detail = stderr.trim() || `exit code ${code}`;
-                return reject(new Error(`${label} seed import failed: ${detail}`));
+                return finish(new Error(`${label} seed import failed: ${detail}`));
             }
-            resolve();
+            finish(null);
         });
 
-        stream.pipe(child.stdin);
+        if (gunzip) {
+            stream.pipe(gunzip).pipe(child.stdin);
+        } else {
+            stream.pipe(child.stdin);
+        }
     });
 }
 
@@ -867,7 +899,7 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
         const containerFilePath = `${SQLITE_CONTAINER_DIR}/${draft.db_name}.sqlite`;
 
         if (seedPath) {
-            const seedExt = path.extname(seedPath).toLowerCase();
+            const seedExt = resolveSeedExtension(seedPath);
             if (seedExt === '.sql') {
                 const sqlScript = await fs.promises.readFile(seedPath, 'utf8');
                 validateSqliteSeedSql(sqlScript);
@@ -959,7 +991,7 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
         });
 
         if (seedPath) {
-            const seedExt = path.extname(seedPath).toLowerCase();
+            const seedExt = resolveSeedExtension(seedPath);
             await runWithPgPass(container, draft.db_pass, async (userPassFile) => {
                 if (seedExt === '.dump' || seedExt === '.backup') {
                     await runDockerImportStream(
