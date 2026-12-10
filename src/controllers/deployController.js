@@ -1,5 +1,13 @@
 const { proxyToService } = require('../services/proxyService');
 const {
+    systemStatus,
+    listServices,
+    checkServiceNameAvailability,
+    fetchBuildLogs,
+    fetchLogs,
+    checkContainersEndpoint
+} = require('./deploy/serviceInspectController');
+const {
     listProjectDrafts,
     saveProjectDraft,
     deleteProjectDraft,
@@ -11,22 +19,16 @@ const {
     redeployService
 } = require('./deploy/deployExecutionController');
 const {
+    downloadSqliteBackup,
     restartService,
     setMaintenanceMode,
     updateServiceSettings,
     renameService,
     deleteService
 } = require('./deploy/serviceManageController');
-const {
-    systemStatus,
-    listServices,
-    checkServiceNameAvailability,
-    fetchBuildLogs,
-    fetchLogs,
-    checkContainersEndpoint
-} = require('./deploy/serviceInspectController');
 
 module.exports = {
+    proxyToService,
     systemStatus,
     listServices,
     checkServiceNameAvailability,
@@ -36,14 +38,14 @@ module.exports = {
     previewDatabaseUrl,
     uploadDatabaseSeed,
     createOrDeployService,
-    restartService,
     redeployService,
+    downloadSqliteBackup,
+    restartService,
     setMaintenanceMode,
     updateServiceSettings,
     renameService,
     deleteService,
     fetchBuildLogs,
     fetchLogs,
-    checkContainersEndpoint,
-    proxyToService
+    checkContainersEndpoint
 };

@@ -20,12 +20,33 @@ function createEditEnvRow(key = '', val = '') {
     return row;
 }
 
+function hasSqliteDatabase(srv) {
+    if (!srv) return false;
+    const engine = srv.database?.engine || srv.db_engine || '';
+    return engine === 'sqlite';
+}
+
+function syncSqliteBackupControls(srv) {
+    const exportBtn = document.getElementById('detailExportDbBtn');
+    const feedbackEl = document.getElementById('detailDbFeedback');
+    if (!exportBtn) return;
+
+    const supported = hasSqliteDatabase(srv);
+    exportBtn.disabled = !supported;
+    if (feedbackEl) {
+        feedbackEl.textContent = supported
+            ? ''
+            : 'No embedded SQLite database configured for this project.';
+    }
+}
+
 export function populateSettingsForm(srv) {
     if (!srv) return;
     const name = srv.general?.name || srv.name || '';
     const isStatic = isStaticService(srv);
 
     resetRenameControls(name);
+    syncSqliteBackupControls(srv);
 
     if (dom.editRepoUrl) dom.editRepoUrl.value = srv.build?.repoUrl || srv.repo_url || '';
     if (dom.editBranch) dom.editBranch.value = srv.build?.branch || srv.branch || 'main';
@@ -50,6 +71,67 @@ export function populateSettingsForm(srv) {
         }
         if (dom.editEnvRawTextarea) {
             dom.editEnvRawTextarea.value = entries.map(([k, v]) => `${k}=${v}`).join('\n');
+        }
+    }
+}
+
+async function handleDownloadSqliteBackup() {
+    const projectName = state.activeDetailProject;
+    const exportBtn = document.getElementById('detailExportDbBtn');
+    const feedbackEl = document.getElementById('detailDbFeedback');
+    if (!projectName) return;
+
+    const origText = exportBtn?.textContent || 'Download Database Backup';
+    if (exportBtn) {
+        exportBtn.disabled = true;
+        exportBtn.textContent = 'Downloading...';
+    }
+    if (feedbackEl) feedbackEl.textContent = '';
+    clearDetailAction();
+
+    try {
+        const res = await fetch(
+            `/api/services/${encodeURIComponent(projectName)}/database/backup`,
+            {
+                method: 'GET',
+                credentials: 'same-origin'
+            }
+        );
+        if (handleUnauthorized(res)) return;
+
+        if (!res.ok) {
+            const errData = await parseJsonSafe(res);
+            const msg = errData.error || `Failed to download backup (HTTP ${res.status}).`;
+            if (feedbackEl) feedbackEl.textContent = msg;
+            showDetailAction(msg, true);
+            return;
+        }
+
+        const blob = await res.blob();
+        const disposition = res.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename="?([^";]+)"?/i);
+        const fileName = match?.[1] || `${projectName}.sqlite`;
+
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+
+        const msg = `Downloaded SQLite backup "${fileName}".`;
+        if (feedbackEl) feedbackEl.textContent = msg;
+        showDetailAction(msg, false);
+    } catch (err) {
+        const msg = `Backup download failed: ${err.message}`;
+        if (feedbackEl) feedbackEl.textContent = msg;
+        showDetailAction(msg, true);
+    } finally {
+        if (exportBtn) {
+            exportBtn.disabled = false;
+            exportBtn.textContent = origText;
         }
     }
 }
@@ -150,6 +232,8 @@ function collectEditedEnvVars() {
 }
 
 export function bindSettingsEvents() {
+    document.getElementById('detailExportDbBtn')?.addEventListener('click', handleDownloadSqliteBackup);
+
     dom.saveBuildSettingsBtn?.addEventListener('click', () => {
         saveProjectPatch({
             build: {
