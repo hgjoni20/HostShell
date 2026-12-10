@@ -149,7 +149,10 @@ export async function handleSeedFileUpload(file, { onDirty = () => {} } = {}) {
     const draftIdAtStart = ctx.activeDbDraft.id;
     const engineAtStart = ctx.activeDbDraft.engine;
     ctx.isUploadingDbSeed = true;
-    dom.dbSeedStatusText.textContent = `Uploading & validating "${file.name}"...`;
+    const sizeLabel = file.size >= 1024 * 1024
+        ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+    dom.dbSeedStatusText.textContent = `Uploading & validating "${file.name}" (${sizeLabel})...`;
     dom.clearDbSeedBtn.classList.add('hidden');
 
     try {
@@ -158,7 +161,8 @@ export async function handleSeedFileUpload(file, { onDirty = () => {} } = {}) {
             credentials: 'same-origin',
             headers: {
                 'Content-Type': 'application/octet-stream',
-                'X-File-Name': encodeURIComponent(file.name)
+                'X-File-Name': encodeURIComponent(file.name),
+                'X-File-Size': String(file.size || 0)
             },
             body: file
         });
@@ -173,8 +177,11 @@ export async function handleSeedFileUpload(file, { onDirty = () => {} } = {}) {
         }
 
         ctx.activeDbDraft.seedFileName = data.fileName || file.name;
-        const sizeKb = Math.max(1, Math.round((data.sizeBytes || file.size || 0) / 1024));
-        dom.dbSeedStatusText.textContent = `Attached: ${ctx.activeDbDraft.seedFileName} (${sizeKb} KB) — ready to import on deploy`;
+        const bytes = data.sizeBytes || file.size || 0;
+        const formattedSize = bytes >= 1024 * 1024
+            ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+            : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+        dom.dbSeedStatusText.textContent = `Attached: ${ctx.activeDbDraft.seedFileName} (${formattedSize}) — queued & ready to import on deploy`;
         dom.clearDbSeedBtn.classList.remove('hidden');
         onDirty();
     } catch (err) {

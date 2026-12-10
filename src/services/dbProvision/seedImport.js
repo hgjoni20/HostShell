@@ -24,13 +24,55 @@ const FORBIDDEN_SQLITE_PATTERNS = [
     /\bload_extension\s*\(/i
 ];
 
-function validateSqliteSeedSql(sqlScript) {
-    if (typeof sqlScript !== 'string') {
-        throw createHttpError('Invalid SQLite seed script.', 400);
-    }
+const OVERLAP_TAIL_BYTES = 128;
 
-    // Strip SQL comments and single-quoted string literals before scanning for forbidden keywords
-    const stripped = sqlScript
+// FIFO queue with concurrency = 1 so large imports never saturate CPU/disk I/O together
+let importQueueChain = Promise.resolve();
+const importJobs = new Map();
+
+function getImportJobStatus(jobId) {
+    return importJobs.get(jobId) || null;
+}
+
+function enqueueDbImportJob({ label, draftId = null }, taskFn) {
+    const jobId = `imp_${crypto.randomBytes(8).toString('hex')}`;
+    const record = {
+        jobId,
+        draftId,
+        label: label || 'Database import',
+        state: 'queued',
+        createdAt: new Date().toISOString(),
+        startedAt: null,
+        finishedAt: null,
+        error: null
+    };
+    importJobs.set(jobId, record);
+
+    const runPromise = importQueueChain.then(async () => {
+        record.state = 'running';
+        record.startedAt = new Date().toISOString();
+        try {
+            const res = await taskFn();
+            record.state = 'completed';
+            record.finishedAt = new Date().toISOString();
+            return res;
+        } catch (err) {
+            record.state = 'failed';
+            record.finishedAt = new Date().toISOString();
+            record.error = err?.message || 'Import failed';
+            throw err;
+        }
+    });
+
+    // Keep queue moving even if a job fails
+    importQueueChain = runPromise.catch(() => {});
+    return { jobId, promise: runPromise };
+}
+
+function assertSafeSqliteSqlChunk(textChunk) {
+    if (typeof textChunk !== 'string' || !textChunk) return;
+
+    const stripped = textChunk
         .replace(/\/\*[\s\S]*?\*\//g, ' ')
         .replace(/--[^\r\n]*/g, ' ')
         .replace(/'(?:''|[^'])*'/g, "''");
@@ -45,13 +87,91 @@ function validateSqliteSeedSql(sqlScript) {
     }
 }
 
+function validateSqliteSeedSql(sqlScript) {
+    if (typeof sqlScript !== 'string') {
+        throw createHttpError('Invalid SQLite seed script.', 400);
+    }
+    assertSafeSqliteSqlChunk(sqlScript);
+}
+
 function sanitizeOriginalSeedFilename(rawName) {
     const base = path.basename(String(rawName || 'database-seed')).replace(/[\r\n\0]/g, '');
     const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
     return cleaned || 'database-seed';
 }
 
-async function stageDatabaseSeedFile({ draftId, engine, originalName, buffer }) {
+function validateHeaderBytes(engine, ext, headBuf) {
+    if (engine === 'sqlite' && ext !== '.sql') {
+        const header = headBuf.subarray(0, 16).toString('ascii');
+        if (headBuf.length < 16 || header !== 'SQLite format 3\0') {
+            throw createHttpError('Invalid SQLite file: missing "SQLite format 3" header.', 400);
+        }
+    } else if (engine === 'postgres' && (ext === '.dump' || ext === '.backup')) {
+        const magic = headBuf.subarray(0, 5).toString('ascii');
+        if (headBuf.length < 5 || magic !== 'PGDMP') {
+            throw createHttpError('Invalid PostgreSQL custom dump file (expected PGDMP format or .sql/.sql.gz).', 400);
+        }
+    } else if (ext === '.sql.gz') {
+        if (headBuf.length < 2 || headBuf[0] !== 0x1f || headBuf[1] !== 0x8b) {
+            throw createHttpError('Invalid .sql.gz file: missing GZIP header.', 400);
+        }
+    }
+}
+
+async function verifyStagedSeedIntegrity(stagingPath, engine, ext, totalBytes) {
+    if (engine === 'sqlite' && ext !== '.sql') {
+        if (totalBytes < 100) {
+            throw createHttpError('Invalid SQLite file: missing "SQLite format 3" header.', 400);
+        }
+        let checkDb;
+        try {
+            checkDb = new Database(stagingPath, { readonly: true });
+            const rows = checkDb.pragma('integrity_check');
+            const isOk = Array.isArray(rows) && rows.length === 1 && rows[0]?.integrity_check === 'ok';
+            if (!isOk) {
+                throw createHttpError('Uploaded SQLite database failed integrity check.', 400);
+            }
+        } catch (err) {
+            if (err.statusCode) throw err;
+            throw createHttpError(`Corrupt or unreadable SQLite file: ${err.message}`, 400);
+        } finally {
+            if (checkDb) checkDb.close();
+        }
+        return;
+    }
+
+    if (ext === '.sql' && engine === 'sqlite') {
+        await new Promise((resolve, reject) => {
+            let tail = '';
+            let settled = false;
+            const stream = fs.createReadStream(stagingPath, { encoding: 'utf8', highWaterMark: 64 * 1024 });
+
+            const done = (err) => {
+                if (settled) return;
+                settled = true;
+                stream.removeAllListeners();
+                stream.destroy();
+                if (err) reject(err);
+                else resolve();
+            };
+
+            stream.on('data', (chunk) => {
+                try {
+                    const combined = tail + chunk;
+                    assertSafeSqliteSqlChunk(combined);
+                    tail = combined.slice(-OVERLAP_TAIL_BYTES);
+                } catch (err) {
+                    done(err);
+                }
+            });
+
+            stream.on('error', (err) => done(createHttpError(`Failed to validate SQLite seed file: ${err.message}`, 400)));
+            stream.on('end', () => done(null));
+        });
+    }
+}
+
+async function stageDatabaseSeedFile({ draftId, engine, originalName, inputStream, buffer }) {
     if (!DRAFT_ID_REGEX.test(String(draftId || ''))) {
         throw createHttpError('Invalid database draft identifier.', 400);
     }
@@ -59,15 +179,6 @@ async function stageDatabaseSeedFile({ draftId, engine, originalName, buffer }) 
     const allowedExts = ALLOWED_SEED_EXTS[engine];
     if (!allowedExts) {
         throw createHttpError('Unsupported database engine for file import.', 400);
-    }
-
-    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
-        throw createHttpError('Uploaded database file is empty.', 400);
-    }
-
-    if (buffer.length > MAX_DB_SEED_BYTES) {
-        const maxMb = Math.round(MAX_DB_SEED_BYTES / (1024 * 1024));
-        throw createHttpError(`Database file exceeds the ${maxMb} MB maximum limit.`, 413);
     }
 
     const safeOriginalName = sanitizeOriginalSeedFilename(originalName);
@@ -81,47 +192,110 @@ async function stageDatabaseSeedFile({ draftId, engine, originalName, buffer }) 
     ensureStorageDirs();
     const token = crypto.randomBytes(8).toString('hex');
     const stagingPath = path.join(DB_SEED_STAGING_DIR, `${draftId}_${token}${ext}`);
+    const maxMb = Math.round(MAX_DB_SEED_BYTES / (1024 * 1024));
 
-    await fs.promises.writeFile(stagingPath, buffer, { mode: 0o600 });
+    let sizeBytes = 0;
+    let headBuf = Buffer.alloc(0);
+    let sqlOverlap = '';
 
     try {
-        if (engine === 'sqlite' && ext !== '.sql') {
-            const header = buffer.subarray(0, 16).toString('ascii');
-            if (buffer.length < 100 || header !== 'SQLite format 3\0') {
-                throw createHttpError('Invalid SQLite file: missing "SQLite format 3" header.', 400);
-            }
+        if (inputStream && typeof inputStream.on === 'function') {
+            await new Promise((resolve, reject) => {
+                const out = fs.createWriteStream(stagingPath, { mode: 0o600, highWaterMark: 64 * 1024 });
+                let settled = false;
 
-            let checkDb;
-            try {
-                checkDb = new Database(stagingPath, { readonly: true });
-                const rows = checkDb.pragma('integrity_check');
-                const isOk = Array.isArray(rows) && rows.length === 1 && rows[0]?.integrity_check === 'ok';
-                if (!isOk) {
-                    throw createHttpError('Uploaded SQLite database failed integrity check.', 400);
+                const abortWith = (err) => {
+                    if (settled) return;
+                    settled = true;
+                    inputStream.removeAllListeners('data');
+                    inputStream.removeAllListeners('end');
+                    inputStream.removeAllListeners('error');
+                    inputStream.removeAllListeners('aborted');
+                    if (typeof inputStream.destroy === 'function') inputStream.destroy();
+                    out.destroy();
+                    reject(err);
+                };
+
+                out.on('error', (err) => abortWith(err));
+                out.on('finish', () => {
+                    if (settled) return;
+                    settled = true;
+                    resolve();
+                });
+
+                inputStream.on('error', (err) => abortWith(err));
+                inputStream.on('aborted', () => abortWith(createHttpError('Upload stream was aborted.', 400)));
+
+                inputStream.on('data', (rawChunk) => {
+                    if (settled) return;
+                    const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+                    sizeBytes += chunk.length;
+
+                    if (sizeBytes > MAX_DB_SEED_BYTES) {
+                        return abortWith(createHttpError(`Database file exceeds the ${maxMb} MB maximum limit.`, 413));
+                    }
+
+                    if (headBuf.length < 16) {
+                        headBuf = Buffer.concat([headBuf, chunk]).subarray(0, 16);
+                        try {
+                            validateHeaderBytes(engine, ext, headBuf);
+                        } catch (err) {
+                            return abortWith(err);
+                        }
+                    }
+
+                    if (ext === '.sql') {
+                        if (chunk.includes(0x00)) {
+                            return abortWith(createHttpError('Invalid .sql file: binary null bytes detected.', 400));
+                        }
+                        if (engine === 'sqlite') {
+                            try {
+                                const combined = sqlOverlap + chunk.toString('utf8');
+                                assertSafeSqliteSqlChunk(combined);
+                                sqlOverlap = combined.slice(-OVERLAP_TAIL_BYTES);
+                            } catch (err) {
+                                return abortWith(err);
+                            }
+                        }
+                    }
+
+                    if (!out.write(chunk)) {
+                        inputStream.pause();
+                        out.once('drain', () => {
+                            if (!settled) inputStream.resume();
+                        });
+                    }
+                });
+
+                inputStream.on('end', () => {
+                    if (settled) return;
+                    if (sizeBytes === 0) {
+                        return abortWith(createHttpError('Uploaded database file is empty.', 400));
+                    }
+                    out.end();
+                });
+            });
+        } else {
+            if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+                throw createHttpError('Uploaded database file is empty.', 400);
+            }
+            if (buffer.length > MAX_DB_SEED_BYTES) {
+                throw createHttpError(`Database file exceeds the ${maxMb} MB maximum limit.`, 413);
+            }
+            sizeBytes = buffer.length;
+            validateHeaderBytes(engine, ext, buffer.subarray(0, 16));
+            if (ext === '.sql') {
+                if (buffer.includes(0x00)) {
+                    throw createHttpError('Invalid .sql file: binary null bytes detected.', 400);
                 }
-            } catch (err) {
-                if (err.statusCode) throw err;
-                throw createHttpError(`Corrupt or unreadable SQLite file: ${err.message}`, 400);
-            } finally {
-                if (checkDb) checkDb.close();
+                if (engine === 'sqlite') {
+                    validateSqliteSeedSql(buffer.toString('utf8'));
+                }
             }
-        } else if (engine === 'postgres' && (ext === '.dump' || ext === '.backup')) {
-            const magic = buffer.subarray(0, 5).toString('ascii');
-            if (magic !== 'PGDMP') {
-                throw createHttpError('Invalid PostgreSQL custom dump file (expected PGDMP format or .sql/.sql.gz).', 400);
-            }
-        } else if (ext === '.sql.gz') {
-            if (buffer.length < 2 || buffer[0] !== 0x1f || buffer[1] !== 0x8b) {
-                throw createHttpError('Invalid .sql.gz file: missing GZIP header.', 400);
-            }
-        } else if (ext === '.sql') {
-            if (buffer.includes(0x00)) {
-                throw createHttpError('Invalid .sql file: binary null bytes detected.', 400);
-            }
-            if (engine === 'sqlite') {
-                validateSqliteSeedSql(buffer.toString('utf8'));
-            }
+            await fs.promises.writeFile(stagingPath, buffer, { mode: 0o600 });
         }
+
+        await verifyStagedSeedIntegrity(stagingPath, engine, ext, sizeBytes);
     } catch (err) {
         await fs.promises.rm(stagingPath, { force: true }).catch(() => {});
         throw err;
@@ -130,12 +304,12 @@ async function stageDatabaseSeedFile({ draftId, engine, originalName, buffer }) 
     return {
         stagingPath,
         originalName: safeOriginalName,
-        sizeBytes: buffer.length
+        sizeBytes
     };
 }
 
 function importSqliteSqlSafely(hostFilePath, seedFilePath, timeoutMs = SQLITE_IMPORT_TIMEOUT_MS) {
-    return new Promise((resolve, reject) => {
+    return enqueueDbImportJob({ label: `SQLite SQL (${path.basename(seedFilePath)})` }, () => new Promise((resolve, reject) => {
         const child = spawn('sqlite3', ['-safe', '-bail', hostFilePath], {
             stdio: ['pipe', 'pipe', 'pipe']
         });
@@ -195,13 +369,13 @@ function importSqliteSqlSafely(hostFilePath, seedFilePath, timeoutMs = SQLITE_IM
         });
 
         stream.pipe(child.stdin);
-    });
+    })).promise;
 }
 
 function runDockerImportStream(dockerArgs, seedFilePath, label, timeoutMs = DB_IMPORT_TIMEOUT_MS) {
-    return new Promise((resolve, reject) => {
+    return enqueueDbImportJob({ label: `${label} (${path.basename(seedFilePath)})` }, () => new Promise((resolve, reject) => {
         const child = spawn('docker', dockerArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
-        const stream = fs.createReadStream(seedFilePath);
+        const stream = fs.createReadStream(seedFilePath, { highWaterMark: 64 * 1024 });
         const isGzipped = String(seedFilePath).toLowerCase().endsWith('.sql.gz');
         const gunzip = isGzipped ? zlib.createGunzip() : null;
 
@@ -273,12 +447,14 @@ function runDockerImportStream(dockerArgs, seedFilePath, label, timeoutMs = DB_I
         } else {
             stream.pipe(child.stdin);
         }
-    });
+    })).promise;
 }
 
 module.exports = {
     validateSqliteSeedSql,
     stageDatabaseSeedFile,
     importSqliteSqlSafely,
-    runDockerImportStream
+    runDockerImportStream,
+    enqueueDbImportJob,
+    getImportJobStatus
 };

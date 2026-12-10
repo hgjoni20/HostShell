@@ -84,6 +84,7 @@ test('[SECURITY #76] Shared rate limiter enforcement, cleanup timer unref() & ro
             previewDatabaseUrl: okHandler,
             uploadDatabaseSeed: okHandler,
             createOrDeployService: okHandler,
+            downloadSqliteBackup: okHandler,
             restartService: okHandler,
             redeployService: okHandler,
             setMaintenanceMode: okHandler,

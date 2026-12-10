@@ -19,7 +19,6 @@ const {
     applySqliteOwnershipAndModes
 } = require('./sqlitePersistence');
 const {
-    validateSqliteSeedSql,
     importSqliteSqlSafely,
     runDockerImportStream
 } = require('./seedImport');
@@ -99,8 +98,6 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
         if (seedPath) {
             const seedExt = resolveSeedExtension(seedPath);
             if (seedExt === '.sql') {
-                const sqlScript = await fs.promises.readFile(seedPath, 'utf8');
-                validateSqliteSeedSql(sqlScript);
                 await importSqliteSqlSafely(hostFilePath, seedPath);
             } else {
                 await fs.promises.copyFile(seedPath, hostFilePath);

@@ -174,7 +174,8 @@ async function uploadDatabaseSeed(req, res, next) {
             draftId: draft.id,
             engine: draft.engine,
             originalName: decodedName,
-            buffer: req.body
+            inputStream: req,
+            buffer: Buffer.isBuffer(req.body) ? req.body : undefined
         });
 
         const attached = attachSeedToDbDraft(

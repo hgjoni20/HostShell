@@ -41,6 +41,83 @@ const {
     resolveProvisionedDbIdentity
 } = require('./helpers');
 
+const SQLITE_BACKUP_EXT_RE = /\.(db|sqlite|sqlite3)$/i;
+
+function resolveProjectSqliteBackupFile(serviceName, project) {
+    if (!project || project.db_engine !== 'sqlite') {
+        return null;
+    }
+
+    const serviceDir = resolveSafeSqliteServiceDir(serviceName);
+    if (!fs.existsSync(serviceDir)) {
+        return null;
+    }
+
+    const resolvedDir = fs.realpathSync(serviceDir);
+    let candidatePath = null;
+
+    if (project.db_storage_path) {
+        const candidate = path.resolve(String(project.db_storage_path));
+        if (fs.existsSync(candidate) && SQLITE_BACKUP_EXT_RE.test(candidate)) {
+            candidatePath = candidate;
+        }
+    }
+
+    if (!candidatePath) {
+        const entries = fs.readdirSync(serviceDir, { withFileTypes: true });
+        const match = entries.find((entry) => entry.isFile() && SQLITE_BACKUP_EXT_RE.test(entry.name));
+        if (match) {
+            candidatePath = path.join(serviceDir, match.name);
+        }
+    }
+
+    if (!candidatePath) {
+        return null;
+    }
+
+    const realFile = fs.realpathSync(candidatePath);
+    if (!realFile.startsWith(resolvedDir + path.sep)) {
+        return null;
+    }
+
+    return {
+        realFile,
+        fileName: path.basename(realFile)
+    };
+}
+
+async function downloadSqliteBackup(req, res, next) {
+    const { name } = req.params;
+    try {
+        const project = getProjectByNameForUser(name, req.user.id);
+        if (!project) {
+            return res.status(404).json({ success: false, error: `Service "${name}" not found.` });
+        }
+
+        const backupFile = resolveProjectSqliteBackupFile(name, project);
+        if (!backupFile) {
+            return res.status(404).json({
+                success: false,
+                error: `No embedded SQLite database (.db / .sqlite) found for "${name}".`
+            });
+        }
+
+        const stat = await fs.promises.stat(backupFile.realFile);
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Length', String(stat.size));
+        res.setHeader('Content-Disposition', `attachment; filename="${backupFile.fileName}"`);
+
+        const stream = fs.createReadStream(backupFile.realFile);
+        stream.on('error', (err) => {
+            if (!res.headersSent) next(err);
+            else res.destroy(err);
+        });
+        stream.pipe(res);
+    } catch (err) {
+        next(err);
+    }
+}
+
 async function restartService(req, res, next) {
     const { name } = req.params;
     try {
@@ -441,6 +518,7 @@ async function deleteService(req, res, next) {
 }
 
 module.exports = {
+    downloadSqliteBackup,
     restartService,
     setMaintenanceMode,
     updateServiceSettings,
