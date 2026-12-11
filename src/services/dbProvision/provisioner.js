@@ -3,7 +3,6 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
-const Database = require('better-sqlite3');
 const {
     IDENTIFIER_REGEX,
     SQLITE_CONTAINER_DIR,
@@ -94,6 +93,7 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
 
         const hostFilePath = path.join(hostDir, `${draft.db_name}.sqlite`);
         const containerFilePath = `${SQLITE_CONTAINER_DIR}/${draft.db_name}.sqlite`;
+        let provisionedFilePath = null;
 
         if (seedPath) {
             const seedExt = resolveSeedExtension(seedPath);
@@ -103,17 +103,10 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
                 await fs.promises.copyFile(seedPath, hostFilePath);
             }
             await fs.promises.rm(seedPath, { force: true }).catch(() => {});
-        } else {
-            const tmpDb = new Database(hostFilePath);
-            try {
-                tmpDb.exec('CREATE TABLE IF NOT EXISTS _hostshell_meta (initialized_at TEXT NOT NULL);');
-                tmpDb.prepare('INSERT INTO _hostshell_meta (initialized_at) VALUES (?)').run(new Date().toISOString());
-            } finally {
-                tmpDb.close();
-            }
+            provisionedFilePath = hostFilePath;
         }
 
-        applySqliteOwnershipAndModes(hostDir, hostFilePath);
+        applySqliteOwnershipAndModes(hostDir, provisionedFilePath);
 
         return {
             engine: 'sqlite',

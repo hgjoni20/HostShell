@@ -92,8 +92,14 @@ async function runDeployPipeline(serviceName, config, hostPort, existedBefore) {
         logger.step('CLONE', 'Repository cloned successfully.');
 
         currentStage = 'STORAGE';
+        const managedSqliteContainerPath =
+            config.database?.engine === 'sqlite' && config.database?.containerFilePath
+                ? config.database.containerFilePath
+                : null;
+
         const persistence = prepareHardcodedSqlitePersistence(serviceName, buildDir, {
-            explicitPaths: config.storage?.persistentPaths
+            explicitPaths: config.storage?.persistentPaths,
+            managedSqliteContainerPath
         });
         config.persistentStorage = persistence;
         logger.step('STORAGE', `Persistent storage attached at ${persistence.baseMount.containerDir}.`);
