@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/logo.png" alt="HostShell Banner" width="100%" />
+  <img src="./assets/logo.jpg" alt="HostShell Banner" width="100%" />
 </p>
 
 # HostShell
