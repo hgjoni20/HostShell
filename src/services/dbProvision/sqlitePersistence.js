@@ -299,6 +299,7 @@ function prepareHardcodedSqlitePersistence(serviceName, buildDir, options = {}) 
         : [];
 
     const allRelPaths = Array.from(new Set([...detected, ...explicit])).sort();
+    const managedSqliteContainerPath = options.managedSqliteContainerPath || null;
     const extraBindsMap = new Map();
     const symlinks = [];
 
@@ -306,6 +307,24 @@ function prepareHardcodedSqlitePersistence(serviceName, buildDir, options = {}) 
         const relDir = path.posix.dirname(relFilePath);
         const fileName = path.posix.basename(relFilePath);
         const buildFilePath = path.join(absBuildDir, ...relFilePath.split('/'));
+
+        // If the service has a managed/imported SQLite file, link the hardcoded path directly to it
+        if (managedSqliteContainerPath) {
+            if (fs.existsSync(buildFilePath)) {
+                fs.rmSync(buildFilePath, { force: true });
+            }
+            fs.mkdirSync(path.dirname(buildFilePath), { recursive: true });
+            fs.symlinkSync(managedSqliteContainerPath, buildFilePath);
+
+            symlinks.push({
+                hostFilePath: path.join(baseMount.hostDir, path.basename(managedSqliteContainerPath)),
+                containerLinkPath: `/app/${relFilePath}`,
+                containerTargetPath: managedSqliteContainerPath,
+                mode: 'symlink-managed',
+                relativeFilePath: relFilePath
+            });
+            continue;
+        }
 
         const canMountDirDirectly =
             relDir !== '.' &&
