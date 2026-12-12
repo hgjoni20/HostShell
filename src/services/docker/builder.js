@@ -11,6 +11,29 @@ const BUILD_PLAN_LIMITS = {
     pro: { memory: '1024m', cpus: '2' }
 };
 
+const RUNTIMES = {
+    python: {
+        baseImage: 'python:3.12-alpine',
+        extraEnv: 'ENV PATH="/home/appuser/.local/bin:${PATH}"'
+    },
+    php: {
+        baseImage: 'php:8.3-cli-alpine',
+        extraEnv: ''
+    },
+    rust: {
+        baseImage: 'rust:1.83-alpine',
+        extraEnv: ''
+    },
+    java: {
+        baseImage: 'eclipse-temurin:21-jdk-alpine',
+        extraEnv: ''
+    },
+    go: {
+        baseImage: 'golang:1.23-alpine',
+        extraEnv: ''
+    }
+};
+
 function getBuildResourceLimits(computePlan) {
     const planKey = String(computePlan || 'standard').trim().toLowerCase();
     const defaults = BUILD_PLAN_LIMITS[planKey] || BUILD_PLAN_LIMITS.standard;
@@ -32,20 +55,72 @@ function readSafeTextFile(filePath, maxBytes = MAX_CONFIG_FILE_BYTES) {
     }
 }
 
+function getCandidateDirs(buildDir, config) {
+    const dirs = [];
+    if (config?.build?.rootDirectory) {
+        const resolvedSub = path.resolve(buildDir, config.build.rootDirectory);
+        if (resolvedSub.startsWith(path.resolve(buildDir) + path.sep)) {
+            dirs.push(resolvedSub);
+        }
+    }
+    dirs.push(buildDir);
+    return dirs;
+}
+
+function detectRuntime(buildDir, config) {
+    const explicit = String(config?.build?.runtime || '').trim().toLowerCase();
+    if (explicit === 'node' || RUNTIMES[explicit]) {
+        return explicit;
+    }
+
+    const candidateDirs = getCandidateDirs(buildDir, config);
+
+    for (const dir of candidateDirs) {
+        let files = [];
+        try {
+            files = fs.readdirSync(dir);
+        } catch (_) {
+            continue;
+        }
+
+        if (files.includes('package.json')) return 'node';
+        if (
+            files.includes('requirements.txt') ||
+            files.includes('pyproject.toml') ||
+            files.includes('Pipfile') ||
+            files.some((f) => f.endsWith('.py'))
+        ) {
+            return 'python';
+        }
+        if (files.includes('composer.json') || files.some((f) => f.endsWith('.php'))) {
+            return 'php';
+        }
+        if (files.includes('Cargo.toml') || files.some((f) => f.endsWith('.rs'))) {
+            return 'rust';
+        }
+        if (
+            files.includes('pom.xml') ||
+            files.includes('build.gradle') ||
+            files.includes('build.gradle.kts') ||
+            files.some((f) => f.endsWith('.java'))
+        ) {
+            return 'java';
+        }
+        if (files.includes('go.mod') || files.some((f) => f.endsWith('.go'))) {
+            return 'go';
+        }
+    }
+
+    return 'node';
+}
+
 function resolveNodeVersion(buildDir, config) {
     const explicitVersion =
         config?.build?.nodeVersion ||
         config?.environment?.NODE_VERSION ||
         '';
 
-    const candidateDirs = [];
-    if (config?.build?.rootDirectory) {
-        const resolvedSub = path.resolve(buildDir, config.build.rootDirectory);
-        if (resolvedSub.startsWith(path.resolve(buildDir) + path.sep)) {
-            candidateDirs.push(resolvedSub);
-        }
-    }
-    candidateDirs.push(buildDir);
+    const candidateDirs = getCandidateDirs(buildDir, config);
 
     for (const dir of candidateDirs) {
         for (const fileName of ['.nvmrc', '.node-version']) {
@@ -105,9 +180,7 @@ function generateDockerfile(buildDir, config, onStep = () => {}) {
         return dockerfilePath;
     }
 
-    const detectedVersion = resolveNodeVersion(buildDir, config);
-    const baseImageTag = sanitizeNodeTag(detectedVersion);
-
+    const runtimeKey = detectRuntime(buildDir, config);
     const safeRootDir = build.rootDirectory
         ? sanitizeSingleLine(build.rootDirectory, 'rootDirectory').replace(/^\/+|\/+$/g, '')
         : '';
@@ -117,25 +190,56 @@ function generateDockerfile(buildDir, config, onStep = () => {}) {
     const preDeployCommand = sanitizeSingleLine(deploy.preDeployCommand, 'preDeployCommand');
     const startCommand = sanitizeSingleLine(deploy.startCommand, 'startCommand');
 
-    const buildDeps = buildCommand ? 'RUN apk add --no-cache python3 make g++' : '';
     const buildStep = buildCommand ? `RUN ${buildCommand}` : '# No build command specified';
     const preDeploy = preDeployCommand ? `RUN ${preDeployCommand}` : '';
 
-    const content = `FROM node:${baseImageTag}
-WORKDIR /app
-${buildDeps}
-COPY --chown=node:node . .
-RUN chown node:node /app
-WORKDIR ${workDir}
-USER node
-${buildStep}
-${preDeploy}
-ENV PORT=${Number(networking.internalPort)}
-EXPOSE ${Number(networking.internalPort)}
-CMD ["sh", "-c", ${JSON.stringify(startCommand)}]
-`;
+    let baseImage;
+    let lines;
+
+    if (runtimeKey === 'node') {
+        const detectedVersion = resolveNodeVersion(buildDir, config);
+        const baseImageTag = sanitizeNodeTag(detectedVersion);
+        baseImage = `node:${baseImageTag}`;
+        const buildDeps = buildCommand ? 'RUN apk add --no-cache python3 make g++' : '';
+
+        lines = [
+            `FROM ${baseImage}`,
+            'WORKDIR /app',
+            buildDeps,
+            'COPY --chown=node:node . .',
+            'RUN chown node:node /app',
+            `WORKDIR ${workDir}`,
+            'USER node',
+            buildStep,
+            preDeploy,
+            `ENV PORT=${Number(networking.internalPort)}`,
+            `EXPOSE ${Number(networking.internalPort)}`,
+            `CMD ["sh", "-c", ${JSON.stringify(startCommand)}]`
+        ];
+    } else {
+        const runtime = RUNTIMES[runtimeKey];
+        baseImage = runtime.baseImage;
+
+        lines = [
+            `FROM ${baseImage}`,
+            'WORKDIR /app',
+            'RUN addgroup -g 1000 appuser && adduser -D -u 1000 -G appuser appuser',
+            'COPY --chown=appuser:appuser . .',
+            'RUN chown appuser:appuser /app',
+            `WORKDIR ${workDir}`,
+            'USER appuser',
+            runtime.extraEnv,
+            buildStep,
+            preDeploy,
+            `ENV PORT=${Number(networking.internalPort)}`,
+            `EXPOSE ${Number(networking.internalPort)}`,
+            `CMD ["sh", "-c", ${JSON.stringify(startCommand)}]`
+        ];
+    }
+
+    const content = lines.filter(Boolean).join('\n') + '\n';
     fs.writeFileSync(dockerfilePath, content, 'utf8');
-    onStep('BUILD', `Generated Dockerfile automatically (node:${baseImageTag}).`);
+    onStep('BUILD', `Generated Dockerfile automatically (${runtimeKey} / ${baseImage}).`);
     return dockerfilePath;
 }
 
@@ -198,7 +302,9 @@ function runDockerBuild(imageTag, buildDir, onRaw = () => {}, computePlan = 'sta
 
 module.exports = {
     BUILD_PLAN_LIMITS,
+    RUNTIMES,
     getBuildResourceLimits,
+    detectRuntime,
     resolveNodeVersion,
     sanitizeNodeTag,
     sanitizeSingleLine,
