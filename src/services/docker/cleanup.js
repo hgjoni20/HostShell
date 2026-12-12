@@ -1,6 +1,7 @@
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { normalizeServiceName } = require('../caddyService');
+const { cleanupOrphanIsolatedNetworks } = require('./client');
 
 const execFileAsync = promisify(execFile);
 
@@ -34,7 +35,8 @@ async function pruneDockerArtifacts(options = {}) {
     const result = {
         skipped: false,
         images: null,
-        buildCache: null
+        buildCache: null,
+        orphanNetworks: 0
     };
 
     try {
@@ -80,6 +82,19 @@ async function pruneDockerArtifacts(options = {}) {
                 }
             } else {
                 onRaw(`[CLEANUP] Build cache prune skipped: ${err.stderr?.trim() || err.message}`);
+            }
+        }
+
+        // 3. Remove unused managed isolated networks (minipaas.isolated=true)
+        if (options.includeOrphanNetworks !== false) {
+            try {
+                const removed = await cleanupOrphanIsolatedNetworks(onRaw);
+                result.orphanNetworks = removed;
+                if (removed > 0) {
+                    onRaw(`[CLEANUP] Orphan isolated networks removed: ${removed}`);
+                }
+            } catch (err) {
+                onRaw(`[CLEANUP] Orphan network cleanup skipped: ${err.message}`);
             }
         }
 

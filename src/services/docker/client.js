@@ -54,6 +54,85 @@ async function ensureIsolatedNetwork(networkName, onRaw = () => {}) {
     return networkName;
 }
 
+async function removeIsolatedNetwork(networkName, onRaw = () => {}) {
+    if (!networkName || typeof networkName !== 'string') return false;
+
+    const networks = await docker.listNetworks({ filters: { name: [networkName] } });
+    const match = Array.isArray(networks)
+        ? networks.find((n) => n.Name === networkName)
+        : null;
+
+    if (!match) return false;
+
+    const network = docker.getNetwork(match.Id);
+    let details;
+    try {
+        details = await network.inspect();
+    } catch (err) {
+        if (err && (err.statusCode === 404 || /not found/i.test(err.message || ''))) {
+            return false;
+        }
+        throw err;
+    }
+
+    const labels = details?.Labels || {};
+    if (labels['minipaas.isolated'] !== 'true') {
+        return false;
+    }
+
+    const attachedContainers = Object.keys(details?.Containers || {});
+    if (attachedContainers.length > 0) {
+        return false;
+    }
+
+    try {
+        await network.remove();
+        onRaw(`Removed isolated Docker network: ${networkName}`);
+        return true;
+    } catch (err) {
+        if (err && (err.statusCode === 404 || /not found/i.test(err.message || ''))) {
+            return false;
+        }
+        throw err;
+    }
+}
+
+async function cleanupOrphanIsolatedNetworks(onRaw = () => {}) {
+    const networks = await docker.listNetworks({
+        filters: { label: ['minipaas.isolated=true'] }
+    });
+    if (!Array.isArray(networks) || networks.length === 0) return 0;
+
+    let removedCount = 0;
+    for (const netSummary of networks) {
+        const network = docker.getNetwork(netSummary.Id);
+        let details;
+        try {
+            details = await network.inspect();
+        } catch (err) {
+            if (err && (err.statusCode === 404 || /not found/i.test(err.message || ''))) {
+                continue;
+            }
+            throw err;
+        }
+
+        const attached = Object.keys(details?.Containers || {});
+        if (attached.length > 0) continue;
+
+        try {
+            await network.remove();
+            onRaw(`[CLEANUP] Removed orphan isolated network: ${details.Name || netSummary.Name}`);
+            removedCount++;
+        } catch (err) {
+            if (!err || (err.statusCode !== 404 && !/not found/i.test(err.message || ''))) {
+                throw err;
+            }
+        }
+    }
+
+    return removedCount;
+}
+
 async function checkDockerHealth() {
     try {
         const version = await docker.version();
@@ -95,6 +174,8 @@ module.exports = {
     COMPUTE_PLANS,
     buildIsolatedNetworkName,
     ensureIsolatedNetwork,
+    removeIsolatedNetwork,
+    cleanupOrphanIsolatedNetworks,
     checkDockerHealth,
     resolveDockerNetwork
 };
