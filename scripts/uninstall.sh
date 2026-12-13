@@ -73,6 +73,7 @@ echo ""
 # 1. Stop, disable, and remove systemd service
 log_info "Stopping and removing ${SERVICE_NAME}..."
 systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+pkill -9 -f "${APP_DIR}" 2>/dev/null || true
 systemctl disable "$SERVICE_NAME" 2>/dev/null || true
 rm -f "/etc/systemd/system/${SERVICE_NAME}" "/lib/systemd/system/${SERVICE_NAME}"
 systemctl daemon-reload
