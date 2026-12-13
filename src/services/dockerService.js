@@ -9,6 +9,7 @@ const {
     stopContainer,
     restartContainer,
     renameContainer,
+    renameServiceImage,
     removeContainer
 } = require('./docker/container');
 const { getContainerLogs } = require('./docker/logs');
@@ -30,6 +31,7 @@ module.exports = {
     stopContainer,
     restartContainer,
     renameContainer,
+    renameServiceImage,
     removeContainer,
     getContainerLogs,
     pruneDockerArtifacts,

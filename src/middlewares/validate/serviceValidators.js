@@ -153,8 +153,29 @@ function validateServicePayload(req, res, next) {
     const commandFields = [
         ['build.buildCommand', build.buildCommand, false],
         ['deploy.preDeployCommand', deploy.preDeployCommand, false],
-        ['deploy.startCommand', deploy.startCommand, !isStatic]
+        ['deploy.startCommand', deploy.startCommand, false]
     ];
+
+    for (const [label, value, required] of commandFields) {
+        if (value === undefined || value === null || String(value).trim() === '') {
+            if (required) {
+                return res.status(400).json({ success: false, error: `${label} is required.` });
+            }
+            continue;
+        }
+        const str = String(value).trim();
+        if (str.length > 500 || CONTROL_CHARS_REGEX.test(str)) {
+            return res.status(400).json({
+                success: false,
+                error: `${label} must be a single-line command up to 500 characters.`
+            });
+        }
+    }
+
+    deploy.startCommand =
+        deploy.startCommand !== undefined && deploy.startCommand !== null
+            ? String(deploy.startCommand).trim()
+            : '';
 
     for (const [label, value, required] of commandFields) {
         if (value === undefined || value === null || String(value).trim() === '') {

@@ -15,7 +15,11 @@ const { startDockerCleanupScheduler } = require('./src/services/dockerService');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
-
+const DEFAULT_HOST =
+    process.env.NODE_ENV === 'production' && process.env.ENABLE_CADDY === 'true'
+        ? '127.0.0.1'
+        : '0.0.0.0';
+const HOST = (process.env.HOST && process.env.HOST.trim()) || DEFAULT_HOST;
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
@@ -87,7 +91,7 @@ app.use((req, res, next) => {
     next();
 });
 
-const allowedOrigins = (process.env.ALLOWED_ORIGIN || '')
+const allowedOrigins = (process.env.ALLOWED_ORIGIN || process.env.CORS_ORIGIN || '')
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
@@ -111,8 +115,8 @@ app.use('/api', deployRoutes);
 app.use(errorHandler);
 
 if (require.main === module) {
-    const server = app.listen(PORT, '0.0.0.0', () => {
-        console.log(`HostShell listening on http://0.0.0.0:${PORT}`);
+    const server = app.listen(PORT, HOST, () => {
+        console.log(`HostShell listening on http://${HOST}:${PORT}`);
         startContainerMonitor(30000);
 
         const parsedHours = parseInt(process.env.BACKUP_INTERVAL_HOURS || '24', 10);

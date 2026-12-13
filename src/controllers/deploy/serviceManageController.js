@@ -4,6 +4,7 @@ const { resolveSafeBuildDir } = require('../../services/gitService');
 const {
     restartContainer,
     renameContainer,
+    renameServiceImage,
     removeContainer
 } = require('../../services/dockerService');
 const {
@@ -444,6 +445,7 @@ async function renameService(req, res, next) {
 
         if (!isStatic) {
             await renameContainer(oldName, newName).catch(() => {});
+            await renameServiceImage(oldName, newName).catch(() => {});
         }
 
         const caddyResult = await renameCaddyRoute(oldName, config, project.host_port);
@@ -523,5 +525,6 @@ module.exports = {
     setMaintenanceMode,
     updateServiceSettings,
     renameService,
+    renameServiceImage,
     deleteService
 };
