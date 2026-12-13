@@ -17,7 +17,6 @@ log_success() { echo -e "${GREEN}[OK]${NC} $1"; }
 log_warn()    { echo -e "${YELLOW}[WARN]${NC} $1"; }
 log_error()   { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
 
-# 1. Root privilege check
 if [[ "$EUID" -ne 0 ]]; then
   log_error "This script must be run as root (use: sudo ./install.sh)"
 fi
@@ -28,9 +27,13 @@ if [[ "$(basename "$SCRIPT_DIR")" == "scripts" && -f "${SCRIPT_DIR}/../package.j
 else
   APP_DIR="$SCRIPT_DIR"
 fi
-APP_USER="${SUDO_USER:-root}"
 
-# Directories matching HostShell .env architecture
+APP_USER="${SUDO_USER:-server}"
+if ! id "$APP_USER" >/dev/null 2>&1; then
+  APP_USER="root"
+fi
+
+SERVICE_NAME="hostshell.service"
 VAR_LIB_DIR="/var/lib/hostshell"
 SQLITE_DIR="${VAR_LIB_DIR}/service-dbs"
 BACKUP_DIR="${VAR_LIB_DIR}/backups"
@@ -38,7 +41,7 @@ SERVICES_BACKUP_DIR="${VAR_LIB_DIR}/services-backups"
 STATIC_DIR="${VAR_LIB_DIR}/static"
 BUILDS_DIR="${APP_DIR}/builds"
 CADDY_CONF_DIR="/etc/caddy/conf.d"
-DOCKER_NET="paas-net"
+DOCKER_NET="hostshell-net"
 
 echo -e "${GREEN}"
 echo "=========================================="
@@ -46,15 +49,14 @@ echo "         HostShell Setup Wizard           "
 echo "=========================================="
 echo -e "${NC}"
 
-# 2. System update & base packages (build-essential/python3 for better-sqlite3, sqlite3 CLI, zip/gzip)
+# 1. Base system packages
 log_info "Installing base system packages..."
 apt-get update -y
 apt-get install -y \
   curl git ca-certificates gnupg lsb-release \
-  build-essential python3 sqlite3 openssl gzip \
-  debian-keyring debian-archive-keyring apt-transport-https
+  build-essential python3 sqlite3 openssl gzip
 
-# 3. Install Node.js (v22 LTS)
+# 2. Node.js (skip if already installed with v18+)
 if ! command -v node >/dev/null 2>&1 || [[ "$(node -v | cut -d'v' -f2 | cut -d'.' -f1)" -lt 18 ]]; then
   log_info "Installing Node.js 22 LTS..."
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
@@ -64,23 +66,26 @@ else
   log_success "Node.js $(node -v) is already installed."
 fi
 
-# 4. Install Docker Engine
+# 3. Docker Engine (skip install if already present)
 if ! command -v docker >/dev/null 2>&1; then
   log_info "Installing Docker Engine..."
   curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
   if [[ "$APP_USER" != "root" ]]; then
     usermod -aG docker "$APP_USER"
   fi
   log_success "Docker Engine installed."
 else
-  systemctl enable --now docker
+  if [[ "$APP_USER" != "root" ]]; then
+    usermod -aG docker "$APP_USER" || true
+  fi
   log_success "Docker Engine is already installed."
 fi
+systemctl enable --now docker
 
-# 5. Install & configure Caddy (Reverse Proxy + Dynamic conf.d imports)
+# 4. Caddy Reverse Proxy (skip install if already present)
 if ! command -v caddy >/dev/null 2>&1; then
   log_info "Installing Caddy..."
+  apt-get install -y debian-keyring debian-archive-keyring apt-transport-https
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
   apt-get update -y
@@ -92,10 +97,7 @@ fi
 
 mkdir -p "$CADDY_CONF_DIR"
 if [[ -f /etc/caddy/Caddyfile ]]; then
-  if grep -qE "import[[:space:]]+${CADDY_CONF_DIR}/\*\.caddy" /etc/caddy/Caddyfile; then
-    log_info "Updating Caddyfile site import from *.caddy to *.conf..."
-    sed -i "s|import[[:space:]]\+${CADDY_CONF_DIR}/\*\.caddy|import ${CADDY_CONF_DIR}/*.conf|g" /etc/caddy/Caddyfile
-  elif ! grep -qE "import[[:space:]]+${CADDY_CONF_DIR}/\*\.conf" /etc/caddy/Caddyfile; then
+  if ! grep -qE "import[[:space:]]+${CADDY_CONF_DIR}/\*\.conf" /etc/caddy/Caddyfile; then
     log_info "Adding dynamic site import to /etc/caddy/Caddyfile..."
     echo -e "\nimport ${CADDY_CONF_DIR}/*.conf" >> /etc/caddy/Caddyfile
   fi
@@ -105,15 +107,15 @@ if systemctl is-active --quiet caddy; then
   systemctl reload caddy
 fi
 
-# 6. Create HostShell, SQLite, Builds, Static & Backup directories
-log_info "Creating data, build, static, and backup directories..."
+# 5. HostShell directories & permissions
+log_info "Creating HostShell data, build, static, and backup directories..."
 mkdir -p "$SQLITE_DIR" "$BACKUP_DIR" "$SERVICES_BACKUP_DIR" "$BUILDS_DIR" "$STATIC_DIR"
 chown -R root:root "$VAR_LIB_DIR"
 chmod 755 "$VAR_LIB_DIR" "$SQLITE_DIR" "$BUILDS_DIR" "$STATIC_DIR"
 chmod 700 "$BACKUP_DIR" "$SERVICES_BACKUP_DIR"
 log_success "Directories created with secure permissions."
 
-# 7. Create internal Docker network
+# 6. Dedicated Docker network
 if ! docker network inspect "$DOCKER_NET" >/dev/null 2>&1; then
   log_info "Creating Docker network '${DOCKER_NET}'..."
   docker network create "$DOCKER_NET"
@@ -122,7 +124,7 @@ else
   log_success "Network '${DOCKER_NET}' already exists."
 fi
 
-# 8. Detect Server IP & Prepare .env
+# 7. Server IP & .env configuration
 DETECTED_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo ""
 read -rp "Enter Server IP [${DETECTED_IP:-127.0.0.1}]: " INPUT_IP
@@ -168,11 +170,9 @@ set_env_var() {
   fi
 }
 
-# Core server & network settings (idempotent secrets)
 EXISTING_ADMIN_KEY="$(get_env_var "ADMIN_API_KEY")"
 if is_missing_or_placeholder "$EXISTING_ADMIN_KEY"; then
-  ADMIN_KEY="$(openssl rand -hex 32)"
-  set_env_var "ADMIN_API_KEY" "$ADMIN_KEY"
+  set_env_var "ADMIN_API_KEY" "$(openssl rand -hex 32)"
   log_success "Generated new ADMIN_API_KEY."
 else
   log_info "Preserving existing ADMIN_API_KEY in .env."
@@ -180,8 +180,7 @@ fi
 
 EXISTING_OTP_SECRET="$(get_env_var "OTP_SECRET")"
 if is_missing_or_placeholder "$EXISTING_OTP_SECRET"; then
-  OTP_SECRET="$(openssl rand -hex 32)"
-  set_env_var "OTP_SECRET" "$OTP_SECRET"
+  set_env_var "OTP_SECRET" "$(openssl rand -hex 32)"
   log_success "Generated new OTP_SECRET."
 else
   log_info "Preserving existing OTP_SECRET in .env."
@@ -194,8 +193,6 @@ set_env_var "SERVER_IP" "$SERVER_IP"
 set_env_var "BASE_DOMAIN" "$BASE_DOMAIN"
 set_env_var "CORS_ORIGIN" "http://${SERVER_IP}:4000"
 set_env_var "ALLOWED_ORIGIN" "http://${SERVER_IP}:4000"
-
-# Caddy & canonical paths
 set_env_var "ENABLE_CADDY" "true"
 set_env_var "CADDY_IN_DOCKER" "false"
 set_env_var "CADDY_CONF_DIR" "$CADDY_CONF_DIR"
@@ -206,7 +203,7 @@ set_env_var "SQLITE_DATA_DIR" "$SQLITE_DIR"
 set_env_var "BACKUP_DIR" "$BACKUP_DIR"
 set_env_var "SERVICES_BACKUP_DIR" "$SERVICES_BACKUP_DIR"
 
-# 9. Optional PostgreSQL container setup
+# 8. Optional PostgreSQL container
 PG_ENABLED="no"
 PG_PASS=""
 echo ""
@@ -214,7 +211,7 @@ read -rp "Do you want to install and configure PostgreSQL in a container? (y/n):
 if [[ "$INSTALL_PG" =~ ^[Yy]$ ]]; then
   PG_ENABLED="yes"
   if docker ps -a --format '{{.Names}}' | grep -q '^hostshell-postgres$'; then
-    log_warn "Container 'hostshell-postgres' already exists. Ensuring it is running..."
+    log_warn "Container 'hostshell-postgres' already exists. Starting it..."
     docker start hostshell-postgres >/dev/null
   else
     PG_PASS="$(openssl rand -hex 24)"
@@ -238,7 +235,7 @@ if [[ "$INSTALL_PG" =~ ^[Yy]$ ]]; then
   fi
 fi
 
-# 10. Optional MySQL container setup
+# 9. Optional MySQL container
 MYSQL_ENABLED="no"
 MYSQL_PASS=""
 echo ""
@@ -246,7 +243,7 @@ read -rp "Do you want to install and configure MySQL in a container? (y/n): " IN
 if [[ "$INSTALL_MYSQL" =~ ^[Yy]$ ]]; then
   MYSQL_ENABLED="yes"
   if docker ps -a --format '{{.Names}}' | grep -q '^hostshell-mysql$'; then
-    log_warn "Container 'hostshell-mysql' already exists. Ensuring it is running..."
+    log_warn "Container 'hostshell-mysql' already exists. Starting it..."
     docker start hostshell-mysql >/dev/null
   else
     MYSQL_PASS="$(openssl rand -hex 24)"
@@ -271,15 +268,15 @@ fi
 
 chmod 600 "$ENV_FILE"
 
-# 11. Install HostShell Node.js dependencies
+# 10. Install Node.js dependencies
 log_info "Installing npm dependencies in ${APP_DIR}..."
 cd "$APP_DIR"
 npm install --omit=dev
 log_success "npm dependencies installed."
 
-# 12. Create and start systemd service (hostshell.service)
-log_info "Configuring systemd service 'hostshell.service'..."
-cat <<EOF > /etc/systemd/system/hostshell.service
+# 11. Create and start systemd service (hostshell.service)
+log_info "Configuring systemd service '${SERVICE_NAME}'..."
+cat <<EOF > "/etc/systemd/system/${SERVICE_NAME}"
 [Unit]
 Description=HostShell Self-Hosted PaaS
 After=network.target docker.service caddy.service
@@ -299,10 +296,9 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now hostshell.service
-log_success "Service 'hostshell.service' started successfully!"
+systemctl enable --now "$SERVICE_NAME"
+log_success "Service '${SERVICE_NAME}' started successfully!"
 
-# 13. Final summary
 echo ""
 echo -e "${GREEN}==========================================${NC}"
 echo -e "${GREEN}   HostShell Setup Completed Successfully ${NC}"
