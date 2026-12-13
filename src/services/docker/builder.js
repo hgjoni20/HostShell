@@ -111,7 +111,7 @@ function detectRuntime(buildDir, config) {
         }
     }
 
-    return 'node';
+    return null;
 }
 
 function resolveNodeVersion(buildDir, config) {
@@ -186,6 +186,12 @@ function generateDockerfile(buildDir, config, onStep = () => {}) {
     }
 
     const runtimeKey = detectRuntime(buildDir, config);
+    if (!runtimeKey) {
+        throw new Error(
+            'Runtime not detected. Supported runtimes: Node.js, Python, PHP, Rust, Java, Go. For other languages, add a Dockerfile to your repository.'
+        );
+    }
+
     const safeRootDir = build.rootDirectory
         ? sanitizeSingleLine(build.rootDirectory, 'rootDirectory').replace(/^\/+|\/+$/g, '')
         : '';

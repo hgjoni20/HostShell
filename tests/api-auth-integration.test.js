@@ -29,7 +29,7 @@ test('Auth API Integration & Security Regressions', async (t) => {
     const testPassword = 'ValidPassword123!';
     const user = createUnverifiedUser(
         testEmail,
-        hashPassword(testPassword),
+        await hashPassword(testPassword),
         null,
         null,
         new Date().toISOString()

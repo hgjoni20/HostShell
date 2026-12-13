@@ -30,13 +30,22 @@ const OTP_SECRET = configuredOtpSecret || crypto.randomBytes(32).toString('hex')
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };
 
-function hashPassword(password) {
+function scryptAsync(password, salt, keylen, options) {
+    return new Promise((resolve, reject) => {
+        crypto.scrypt(password, salt, keylen, options, (err, derivedKey) => {
+            if (err) reject(err);
+            else resolve(derivedKey);
+        });
+    });
+}
+
+async function hashPassword(password) {
     const salt = crypto.randomBytes(16).toString('hex');
-    const derived = crypto.scryptSync(password, salt, SCRYPT_KEYLEN, SCRYPT_PARAMS).toString('hex');
+    const derived = (await scryptAsync(password, salt, SCRYPT_KEYLEN, SCRYPT_PARAMS)).toString('hex');
     return `scrypt$${salt}$${derived}`;
 }
 
-function verifyPassword(password, storedHash) {
+async function verifyPassword(password, storedHash) {
     if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
     const parts = storedHash.split('$');
     if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
@@ -44,7 +53,8 @@ function verifyPassword(password, storedHash) {
     const [, salt, keyHex] = parts;
     try {
         const expected = Buffer.from(keyHex, 'hex');
-        const actual = crypto.scryptSync(password, salt, expected.length, SCRYPT_PARAMS);
+        if (expected.length === 0) return false;
+        const actual = await scryptAsync(password, salt, expected.length, SCRYPT_PARAMS);
         if (actual.length !== expected.length) return false;
         return crypto.timingSafeEqual(actual, expected);
     } catch (_) {

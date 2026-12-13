@@ -7,7 +7,7 @@ function pruneOldProjectBackups(projectBackupDir, retentionDays, referenceDate =
 
     const refKey = formatDateKey(referenceDate);
     const refMs = parseDateKeyUtcMs(refKey);
-    const maxAgeMs = Math.max(1, retentionDays - 1) * 24 * 60 * 60 * 1000;
+    const maxAgeMs = Math.max(0, retentionDays - 1) * 24 * 60 * 60 * 1000;
     const removed = [];
 
     let entries;

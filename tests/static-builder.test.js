@@ -50,6 +50,8 @@ test('Builder sanitizes Node tags and resolves version from .nvmrc', () => {
 test('Builder generates Dockerfile with configured commands and internal port', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hostshell-df-'));
     try {
+        fs.writeFileSync(path.join(tmpDir, 'package.json'), '{"name":"api"}', 'utf8');
+
         const dfPath = generateDockerfile(tmpDir, {
             build: { buildCommand: 'npm ci', rootDirectory: 'api' },
             deploy: { preDeployCommand: 'npx prisma migrate deploy', startCommand: 'node index.js' },

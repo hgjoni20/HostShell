@@ -60,19 +60,25 @@ function classifyError(stage, rawErrorText) {
     }
 
     if (stage === 'BUILD') {
+        if (/Runtime not detected/i.test(text)) {
+            return 'Runtime not detected. Supported runtimes: Node.js, Python, PHP, Rust, Java, Go. For other languages, add a Dockerfile to your repository.';
+        }
+        if (/deploy\.startCommand is required/i.test(text)) {
+            return 'Start command is required when no Dockerfile is present in the repository.';
+        }
         if (/timed out|ETIMEDOUT/i.test(text)) {
             return 'Docker image build timed out.';
         }
-        if (/npm ERR!|npm error|ERESOLVE|ENOENT.*package\.json/i.test(text)) {
-            return 'Dependency installation failed. Verify package.json, lockfile, and build command.';
+        if (/npm ERR!|npm error|ERESOLVE|ENOENT.*package\.json|pip.*error|composer.*error|cargo.*error/i.test(text)) {
+            return 'Dependency installation failed. Verify your dependency manifest, lockfile, and build command.';
         }
         if (/pull access denied|manifest unknown|not found.*from/i.test(text)) {
-            return 'Base Docker image could not be pulled. Verify your Node.js version or Dockerfile.';
+            return 'Base Docker image could not be pulled. Verify your runtime version or Dockerfile.';
         }
         if (/COPY failed|not found in build context/i.test(text)) {
             return 'Build context error: a required file or root directory was not found.';
         }
-        if (/killed|exit code 137|JavaScript heap out of memory/i.test(text)) {
+        if (/killed|exit code 137|out of memory/i.test(text)) {
             return 'Build ran out of memory. Optimize your build command or increase the compute plan.';
         }
         return 'Docker image build failed. Verify your Dockerfile and build command.';
@@ -109,14 +115,14 @@ function classifyError(stage, rawErrorText) {
     }
 
     if (stage === 'HEALTH') {
-        if (/Cannot find module|MODULE_NOT_FOUND/i.test(text)) {
+        if (/Cannot find module|MODULE_NOT_FOUND|ModuleNotFoundError|ImportError|ClassNotFoundException|NoClassDefFoundError/i.test(text)) {
             return 'Application crashed on startup: missing module or dependency.';
         }
-        if (/EADDRINUSE/i.test(text)) {
+        if (/EADDRINUSE|address already in use/i.test(text)) {
             return 'Application crashed on startup: internal port is already in use.';
         }
-        if (/SyntaxError|ReferenceError|TypeError/i.test(text)) {
-            return 'Application crashed on startup due to a runtime JavaScript error.';
+        if (/SyntaxError|ReferenceError|TypeError|NameError|ParseError|Fatal error|panic:/i.test(text)) {
+            return 'Application crashed on startup due to a runtime error.';
         }
         return 'Container exited immediately after startup. Verify your start command and ensure the app listens on 0.0.0.0.';
     }
