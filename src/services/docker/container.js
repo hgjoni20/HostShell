@@ -25,6 +25,21 @@ const STARTUP_STABILITY_MS =
         ? Math.floor(parsedStabilityMs)
         : 2000;
 
+const DEFAULT_LOG_CONFIG = Object.freeze({
+    Type: 'json-file',
+    Config: Object.freeze({
+        'max-size': '10m',
+        'max-file': '3'
+    })
+});
+
+function buildLogConfig() {
+    return {
+        Type: DEFAULT_LOG_CONFIG.Type,
+        Config: { ...DEFAULT_LOG_CONFIG.Config }
+    };
+}
+
 function buildPersistentBinds(config = {}) {
     const { database, persistentStorage } = config;
     const bindsByContainerDir = new Map();
@@ -97,7 +112,13 @@ function captureContainerSnapshot(info, containerName, previousImageTag) {
             NanoCpus: hostCfg.NanoCpus || undefined,
             PidsLimit: hostCfg.PidsLimit || undefined,
             CapDrop: Array.isArray(hostCfg.CapDrop) ? [...hostCfg.CapDrop] : undefined,
-            SecurityOpt: Array.isArray(hostCfg.SecurityOpt) ? [...hostCfg.SecurityOpt] : undefined
+            SecurityOpt: Array.isArray(hostCfg.SecurityOpt) ? [...hostCfg.SecurityOpt] : undefined,
+            LogConfig: hostCfg.LogConfig?.Type
+                ? {
+                    Type: hostCfg.LogConfig.Type,
+                    Config: hostCfg.LogConfig.Config ? { ...hostCfg.LogConfig.Config } : {}
+                }
+                : buildLogConfig()
         }
     };
 }
@@ -226,7 +247,8 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
         NanoCpus: plan.nanoCpus,
         PidsLimit: 128,
         CapDrop: ['ALL'],
-        SecurityOpt: ['no-new-privileges:true']
+        SecurityOpt: ['no-new-privileges:true'],
+        LogConfig: buildLogConfig()
     };
 
     const persistentBinds = buildPersistentBinds(config);
@@ -450,6 +472,8 @@ module.exports = {
     CONTAINER_HEALTH_MAX_ATTEMPTS,
     CONTAINER_MAX_RESTARTS,
     STARTUP_STABILITY_MS,
+    DEFAULT_LOG_CONFIG,
+    buildLogConfig,
     buildPersistentBinds,
     tagImageAsPrevious,
     rollbackToPreviousContainer,

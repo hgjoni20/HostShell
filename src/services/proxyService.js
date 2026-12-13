@@ -7,6 +7,23 @@ const { getProjectByName } = require('./dbService');
 const { getStaticPreviewMiddleware } = require('./staticService');
 const { SERVICE_NAME_REGEX } = require('../middlewares/validateService');
 
+const PREVIEW_SANDBOX_CSP = 'sandbox allow-forms allow-scripts';
+
+function sanitizeUpstreamResponseHeaders(rawHeaders = {}) {
+    const sanitized = {};
+    for (const [key, value] of Object.entries(rawHeaders)) {
+        const lower = key.toLowerCase();
+        if (lower === 'set-cookie' || lower === 'content-security-policy') {
+            continue;
+        }
+        sanitized[key] = value;
+    }
+    sanitized['content-security-policy'] = PREVIEW_SANDBOX_CSP;
+    sanitized['x-content-type-options'] = 'nosniff';
+    sanitized['referrer-policy'] = 'no-referrer';
+    return sanitized;
+}
+
 function proxyToService(req, res, next) {
     const { name } = req.params;
 
@@ -27,6 +44,10 @@ function proxyToService(req, res, next) {
         res.setHeader('Retry-After', '60');
         return res.status(503).type('text/plain').send('503 Service Unavailable: Service is under maintenance.');
     }
+
+    res.setHeader('Content-Security-Policy', PREVIEW_SANDBOX_CSP);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
 
     if (project.compute_plan === 'static') {
         const middleware = getStaticPreviewMiddleware(name);
@@ -58,7 +79,8 @@ function proxyToService(req, res, next) {
             headers: forwardHeaders
         },
         (proxyRes) => {
-            res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
+            const safeHeaders = sanitizeUpstreamResponseHeaders(proxyRes.headers);
+            res.writeHead(proxyRes.statusCode || 200, safeHeaders);
             proxyRes.pipe(res, { end: true });
         }
     );
@@ -82,4 +104,8 @@ function proxyToService(req, res, next) {
     req.pipe(proxyReq, { end: true });
 }
 
-module.exports = { proxyToService };
+module.exports = {
+    PREVIEW_SANDBOX_CSP,
+    sanitizeUpstreamResponseHeaders,
+    proxyToService
+};
