@@ -1,4 +1,5 @@
 import { parseJsonSafe, handleUnauthorized } from './api.js';
+import { SLUG_REGEX } from './utils.js';
 import {
     dom,
     ctx,
@@ -37,10 +38,107 @@ export {
     saveDraftOnExitIfNeeded
 };
 
+let nameCheckTimer = null;
+let nameCheckSeq = 0;
+
+function setNameAvailabilityStatus(text = '', status = 'neutral') {
+    const el = dom.serviceNameStatus || document.getElementById('serviceNameAvailability');
+    if (!el) return;
+    el.textContent = text;
+    el.className = `field-availability is-${status}`;
+}
+
+function resetNameAvailabilityState() {
+    if (nameCheckTimer) {
+        clearTimeout(nameCheckTimer);
+        nameCheckTimer = null;
+    }
+    nameCheckSeq++;
+    ctx.serviceNameTaken = false;
+    ctx.isCheckingServiceName = false;
+    setNameAvailabilityStatus('', 'neutral');
+}
+
+async function runNameAvailabilityCheck(candidate, seq) {
+    ctx.isCheckingServiceName = true;
+    try {
+        const res = await fetch(
+            `/api/services/check-name?name=${encodeURIComponent(candidate)}`,
+            { credentials: 'same-origin', cache: 'no-store' }
+        );
+        if (seq !== nameCheckSeq) return;
+        if (handleUnauthorized(res)) return;
+
+        const data = await parseJsonSafe(res);
+        if (seq !== nameCheckSeq) return;
+
+        if (!res.ok) {
+            ctx.serviceNameTaken = false;
+            setNameAvailabilityStatus(data.error || 'Could not verify name availability.', 'error');
+            return;
+        }
+
+        if (data.available === false || data.taken === true) {
+            ctx.serviceNameTaken = true;
+            const reason = data.reason || `"${candidate}" is already in use.`;
+            setNameAvailabilityStatus(reason, 'taken');
+            setFieldError('serviceName', reason);
+        } else {
+            ctx.serviceNameTaken = false;
+            setNameAvailabilityStatus(`"${candidate}" is available`, 'available');
+        }
+    } catch (_) {
+        if (seq !== nameCheckSeq) return;
+        ctx.serviceNameTaken = false;
+        setNameAvailabilityStatus('', 'neutral');
+    } finally {
+        if (seq === nameCheckSeq) {
+            ctx.isCheckingServiceName = false;
+        }
+    }
+}
+
+function scheduleNameAvailabilityCheck() {
+    if (nameCheckTimer) {
+        clearTimeout(nameCheckTimer);
+        nameCheckTimer = null;
+    }
+    const seq = ++nameCheckSeq;
+    const candidate = (dom.serviceNameInput?.value || '').trim().toLowerCase();
+
+    ctx.serviceNameTaken = false;
+    if (!candidate || !SLUG_REGEX.test(candidate)) {
+        ctx.isCheckingServiceName = false;
+        setNameAvailabilityStatus('', 'neutral');
+        return;
+    }
+
+    ctx.isCheckingServiceName = true;
+    setNameAvailabilityStatus('Checking availability...', 'checking');
+
+    nameCheckTimer = setTimeout(() => {
+        runNameAvailabilityCheck(candidate, seq);
+    }, 350);
+}
+
+function bindAdvancedSectionToggle() {
+    const toggleBtn = dom.advancedRoutingToggle || document.getElementById('toggleAdvancedRoutingBtn');
+    const panelEl = dom.advancedRoutingPanel || document.getElementById('advancedRoutingPanel');
+    if (!toggleBtn || !panelEl) return;
+
+    toggleBtn.addEventListener('click', () => {
+        const isExpanded = toggleBtn.getAttribute('aria-expanded') === 'true';
+        const nextExpanded = !isExpanded;
+        toggleBtn.setAttribute('aria-expanded', String(nextExpanded));
+        panelEl.classList.toggle('hidden', !nextExpanded);
+    });
+}
+
 function bindFormInputEvents() {
     dom.serviceNameInput?.addEventListener('input', () => {
         updateRoutePreview();
         setFieldError('serviceName', '');
+        scheduleNameAvailabilityCheck();
         persistLocalDraft();
     });
 
@@ -114,6 +212,7 @@ function bindDeploySubmit() {
             }
 
             const deployedDraftId = ctx.activeProjectDraftId;
+            resetNameAvailabilityState();
             resetWizardState({ clearStorage: true });
             if (deployedDraftId) {
                 await deleteServerDraft(deployedDraftId);
@@ -135,12 +234,14 @@ function bindDeploySubmit() {
 
 export function initDeployFormModule(callbacks = {}) {
     initWizardDom(callbacks);
+    resetNameAvailabilityState();
     resetWizardState({ clearStorage: false });
 
     bindNavEvents({ onStepChanged: persistLocalDraft });
     bindDbEvents({ onDirty: persistLocalDraft });
     bindEnvEvents({ onDirty: persistLocalDraft });
     bindDraftEvents();
+    bindAdvancedSectionToggle();
     bindFormInputEvents();
     bindDeploySubmit();
 }

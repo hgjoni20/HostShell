@@ -49,9 +49,15 @@
             </div>
 
             <form id="authForm" class="auth-form" novalidate>
-                <div class="auth-field">
+                <div class="auth-field" id="loginIdentifierGroup">
+                    <label for="authIdentifier">Email or Username</label>
+                    <input type="text" id="authIdentifier" placeholder="you@example.com or your_username" autocomplete="username" maxlength="254">
+                    <span class="auth-field-error" id="err-authIdentifier"></span>
+                </div>
+
+                <div class="auth-field hidden" id="registerEmailGroup">
                     <label for="authEmail">Email Address</label>
-                    <input type="email" id="authEmail" placeholder="you@example.com" autocomplete="email" maxlength="254" required>
+                    <input type="email" id="authEmail" placeholder="you@example.com" autocomplete="email" maxlength="254">
                     <span class="auth-field-error" id="err-authEmail"></span>
                 </div>
 
@@ -101,6 +107,39 @@
                     <button type="button" id="resendOtpBtn" class="btn-secondary">Resend Code</button>
                     <button type="button" id="backToLoginBtn" class="btn-secondary">← Back to Sign In</button>
                 </div>
+            </div>
+
+            <!-- Post-OTP Profile Setup (Name, Surname & Editable Unique Username) -->
+            <div id="profileSetupBox" class="otp-box hidden">
+                <div class="panel-header" style="padding:0 0 0.75rem 0;border-bottom:1px solid var(--border-subtle);">
+                    <h2>Complete Your Profile</h2>
+                    <p class="panel-subtitle">Enter your name and surname — we generate a username you can customize before saving</p>
+                </div>
+
+                <form id="profileSetupForm" class="auth-field" style="gap:0.85rem;" novalidate>
+                    <div class="auth-field">
+                        <label for="setupFullName">Name</label>
+                        <input type="text" id="setupFullName" placeholder="e.g. Ardit" maxlength="60" autocomplete="given-name" required>
+                        <span class="auth-field-error" id="err-setupFullName"></span>
+                    </div>
+
+                    <div class="auth-field">
+                        <label for="setupSurname">Surname</label>
+                        <input type="text" id="setupSurname" placeholder="e.g. Hoxha" maxlength="60" autocomplete="family-name" required>
+                        <span class="auth-field-error" id="err-setupSurname"></span>
+                    </div>
+
+                    <div class="auth-field">
+                        <label for="setupUsername">Username</label>
+                        <input type="text" id="setupUsername" placeholder="e.g. ardit.hoxha" maxlength="30" autocomplete="username" required>
+                        <span class="hint" id="setupUsernameStatus"></span>
+                        <span class="auth-field-error" id="err-setupUsername"></span>
+                    </div>
+
+                    <div id="profileSetupFeedback" class="feedback-banner err hidden"></div>
+
+                    <button type="submit" id="profileSetupSubmitBtn" class="btn-primary auth-submit">Save Profile &amp; Enter Workspace</button>
+                </form>
             </div>
         </section>
     </div>
@@ -200,7 +239,7 @@
             </button>
             <button type="button" class="wizard-step-pill" data-step-nav="5">
                 <span class="step-num">5</span>
-                <span class="step-label">Health &amp; Routing</span>
+                <span class="step-label">Review &amp; Launch</span>
             </button>
         </div>
 
@@ -219,6 +258,7 @@
                     </div>
                     <div class="setting-control">
                         <input type="text" id="serviceName" name="serviceName" placeholder="e.g. my-service" maxlength="50" autocomplete="off" required>
+                        <span class="field-availability" id="serviceNameAvailability"></span>
                         <span class="field-error" id="err-serviceName"></span>
                         <small class="hint">Preview endpoint: <code id="previewUrl">/preview/project-slug/</code></small>
                     </div>
@@ -432,33 +472,42 @@
                 </div>
             </section>
 
-            <!-- STEP 5: HEALTHCHECK ENDPOINT & CUSTOM DOMAIN -->
+            <!-- STEP 5: REVIEW & LAUNCH (EXPANDABLE ADVANCED ROUTING & HEALTHCHECK) -->
             <section id="wizardStep-5" class="panel wizard-step hidden" data-step="5">
                 <div class="panel-header">
-                    <h2>5. Healthcheck &amp; Routing</h2>
-                    <p class="panel-subtitle">Final checks before launching your deployment</p>
+                    <h2>5. Review &amp; Launch</h2>
+                    <p class="panel-subtitle">Confirm your deployment configuration or expand Advanced options</p>
                 </div>
 
-                <!-- Container workloads only -->
-                <div class="setting-row" id="healthCheckRow">
-                    <div class="setting-info">
-                        <label for="healthCheckPath">Healthcheck Endpoint <span class="tag-optional">Optional</span></label>
-                        <p>HTTP path probed during startup verification (must start with <code>/</code>, default <code>/</code>).</p>
-                    </div>
-                    <div class="setting-control">
-                        <input type="text" id="healthCheckPath" name="healthCheckPath" value="/" placeholder="/health" maxlength="200" autocomplete="off">
-                        <span class="field-error" id="err-healthCheckPath"></span>
-                    </div>
-                </div>
+                <div class="advanced-section-wrap">
+                    <button type="button" id="toggleAdvancedRoutingBtn" class="advanced-toggle-btn" aria-expanded="false" aria-controls="advancedRoutingPanel">
+                        <span>Advanced Routing &amp; Healthcheck</span>
+                        <span class="advanced-toggle-meta">Custom domain &amp; health endpoint</span>
+                    </button>
 
-                <div class="setting-row">
-                    <div class="setting-info">
-                        <label for="customDomain">Custom Domain <span class="tag-optional">Optional</span></label>
-                        <p>Dedicated FQDN mapped in Caddy without protocol or path (e.g. <code>app.example.com</code>).</p>
-                    </div>
-                    <div class="setting-control">
-                        <input type="text" id="customDomain" name="customDomain" placeholder="e.g. app.example.com" maxlength="253" autocomplete="off">
-                        <span class="field-error" id="err-customDomain"></span>
+                    <div id="advancedRoutingPanel" class="advanced-panel hidden">
+                        <!-- Container workloads only -->
+                        <div class="setting-row" id="healthCheckRow">
+                            <div class="setting-info">
+                                <label for="healthCheckPath">Healthcheck Endpoint <span class="tag-optional">Optional</span></label>
+                                <p>HTTP path probed during startup verification (must start with <code>/</code>, default <code>/</code>).</p>
+                            </div>
+                            <div class="setting-control">
+                                <input type="text" id="healthCheckPath" name="healthCheckPath" value="/" placeholder="/health" maxlength="200" autocomplete="off">
+                                <span class="field-error" id="err-healthCheckPath"></span>
+                            </div>
+                        </div>
+
+                        <div class="setting-row">
+                            <div class="setting-info">
+                                <label for="customDomain">Custom Domain <span class="tag-optional">Optional</span></label>
+                                <p>Dedicated FQDN mapped in Caddy without protocol or path (e.g. <code>app.example.com</code>).</p>
+                            </div>
+                            <div class="setting-control">
+                                <input type="text" id="customDomain" name="customDomain" placeholder="e.g. app.example.com" maxlength="253" autocomplete="off">
+                                <span class="field-error" id="err-customDomain"></span>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -752,7 +801,7 @@
                 <section class="panel">
                     <div class="panel-header">
                         <h2>Deploy &amp; Runtime Controls</h2>
-                        <p class="panel-subtitle">Startup commands, internal port, and container lifecycle actions</p>
+                        <p class="panel-subtitle">Startup commands, healthcheck endpoint, internal port, and container lifecycle actions</p>
                     </div>
 
                     <div class="setting-row">
@@ -783,6 +832,16 @@
                         </div>
                         <div class="setting-control">
                             <input type="text" id="editStartCommand" placeholder="e.g. npm start, python app.py, ./server">
+                        </div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="editHealthCheckPath">Healthcheck Endpoint</label>
+                            <p>HTTP path probed during startup health verification (e.g. <code>/</code> or <code>/health</code>).</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="editHealthCheckPath" placeholder="/" maxlength="200">
                         </div>
                     </div>
 
@@ -895,7 +954,35 @@
                 <section class="panel" id="userTab-profile">
                     <div class="panel-header">
                         <h2>Profile</h2>
-                        <p class="panel-subtitle">Your HostShell workspace account details</p>
+                        <p class="panel-subtitle">Manage your identity, unique username, and account details</p>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="profileFullNameInput">Name</label>
+                            <p>Your first or given name.</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="profileFullNameInput" placeholder="Enter name" maxlength="60" autocomplete="given-name">
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="profileSurnameInput">Surname</label>
+                            <p>Your family or last name.</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="profileSurnameInput" placeholder="Enter surname" maxlength="60" autocomplete="family-name">
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="profileUsernameInput">Username</label>
+                            <p>Unique handle you can also use to sign in (3–30 chars: <code>a-z</code>, <code>0-9</code>, <code>.</code>, <code>_</code>, <code>-</code>).</p>
+                        </div>
+                        <div class="setting-control">
+                            <input type="text" id="profileUsernameInput" placeholder="your_username" maxlength="30" autocomplete="username">
+                            <span class="hint" id="profileUsernameStatus"></span>
+                        </div>
                     </div>
                     <div class="setting-row">
                         <div class="setting-info">
@@ -915,31 +1002,36 @@
                             <span class="tier-chip" id="profileProjectCount">0 projects</span>
                         </div>
                     </div>
+                    <div class="panel-footer-actions">
+                        <span class="hint" id="profileSaveFeedback"></span>
+                        <button type="button" id="saveProfileBtn" class="btn-primary btn-compact">Save Profile</button>
+                    </div>
                 </section>
 
                 <!-- Appearance -->
                 <section class="panel hidden" id="userTab-appearance">
                     <div class="panel-header">
                         <h2>Appearance</h2>
-                        <p class="panel-subtitle">Personalize terminal readability and workspace density (saved locally)</p>
+                        <p class="panel-subtitle">Personalize font size in px, border color, accent, and template darkness</p>
                     </div>
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="prefTerminalFontSize">Terminal Font Size</label>
-                            <p>Adjust font size for build and container log consoles.</p>
+                            <label for="prefTerminalFontSize">Terminal Font Size (px)</label>
+                            <p>Set console font size in pixels (<code>11px</code>–<code>16px</code>).</p>
                         </div>
                         <div class="setting-control">
                             <select id="prefTerminalFontSize">
-                                <option value="11px">Compact (11px)</option>
-                                <option value="12px" selected>Default (12px)</option>
-                                <option value="13.5px">Comfortable (13.5px)</option>
+                                <option value="11px">11px — Compact</option>
+                                <option value="12px" selected>12px — Default</option>
+                                <option value="14px">14px — Medium</option>
+                                <option value="16px">16px — Large</option>
                             </select>
                         </div>
                     </div>
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="prefAccentColor">Accent Highlight</label>
-                            <p>Primary highlight color for interactive focus and tiles.</p>
+                            <p>Primary highlight color across active controls and badges.</p>
                         </div>
                         <div class="setting-control">
                             <select id="prefAccentColor">
@@ -947,6 +1039,36 @@
                                 <option value="#10b981">Terminal Green</option>
                                 <option value="#3b82f6">Electric Blue</option>
                                 <option value="#f59e0b">Amber</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="prefBorderColor">Border Color</label>
+                            <p>Customize active panel, card, and focus borders.</p>
+                        </div>
+                        <div class="setting-control">
+                            <select id="prefBorderColor">
+                                <option value="#8b5cf6" selected>Violet</option>
+                                <option value="#a1a1aa">Silver Neutral</option>
+                                <option value="#10b981">Emerald</option>
+                                <option value="#3b82f6">Sky Blue</option>
+                                <option value="#f59e0b">Amber</option>
+                                <option value="#26262a">Subtle Dark</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label for="prefThemeDarkness">Template Darkness</label>
+                            <p>Choose darkness level for panels, cards, and inputs.</p>
+                        </div>
+                        <div class="setting-control">
+                            <select id="prefThemeDarkness">
+                                <option value="obsidian" selected>Obsidian (Default Dark)</option>
+                                <option value="pitch">Pitch Black (Deepest)</option>
+                                <option value="charcoal">Charcoal (Softer Dark)</option>
+                                <option value="slate">Slate (Elevated Dark)</option>
                             </select>
                         </div>
                     </div>

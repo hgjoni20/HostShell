@@ -3,16 +3,27 @@ import { parseJsonSafe, handleUnauthorized } from './api.js';
 import { escapeHtml, safeStorageGet, safeStorageSet } from './utils.js';
 
 const STORAGE_KEY = 'hostshell_ui_prefs';
-const ALLOWED_FONT_SIZES = new Set(['11px', '12px', '13.5px']);
+const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{1,28}[a-z0-9]$/;
+const ALLOWED_FONT_SIZES = new Set(['11px', '12px', '13.5px', '14px', '16px']);
 const ALLOWED_ACCENT_COLORS = new Set(['#8b5cf6', '#10b981', '#3b82f6', '#f59e0b']);
+const ALLOWED_BORDER_COLORS = new Set(['#8b5cf6', '#a1a1aa', '#10b981', '#3b82f6', '#f59e0b', '#26262a']);
+const ALLOWED_DARKNESS_THEMES = new Set(['obsidian', 'pitch', 'charcoal', 'slate']);
 
 let backFromUserSettingsBtn;
 let userSettingsNav;
 let userTabs = {};
+let profileFullNameInput;
+let profileSurnameInput;
+let profileUsernameInput;
+let profileUsernameStatus;
 let profileEmailInput;
 let profileProjectCount;
+let profileSaveFeedback;
+let saveProfileBtn;
 let prefTerminalFontSize;
 let prefAccentColor;
+let prefBorderColor;
+let prefThemeDarkness;
 let securitySignOutBtn;
 let prefAutoPoll;
 let prefAutoPollLabel;
@@ -27,6 +38,9 @@ let errDeleteAccountPassword;
 let deleteAccountModalFeedback;
 let cancelDeleteAccountBtn;
 let confirmDeleteAccountBtn;
+
+let usernameCheckTimer = null;
+let usernameCheckSeq = 0;
 
 let navigateTo = () => {};
 let onSignOut = async () => {};
@@ -47,18 +61,47 @@ function savePrefs(patch) {
     safeStorageSet(STORAGE_KEY, JSON.stringify({ ...current, ...patch }));
 }
 
+function normalizePxFontSize(rawVal) {
+    if (!rawVal) return '12px';
+    const str = String(rawVal).trim();
+    if (ALLOWED_FONT_SIZES.has(str)) return str;
+    const num = Number(str.replace(/px$/i, ''));
+    if (Number.isFinite(num) && num >= 10 && num <= 24) {
+        return `${num}px`;
+    }
+    return '12px';
+}
+
 export function applySavedPreferences() {
     const prefs = loadPrefs();
 
-    const fontSize = ALLOWED_FONT_SIZES.has(prefs.terminalFontSize) ? prefs.terminalFontSize : '12px';
+    const fontSize = normalizePxFontSize(prefs.terminalFontSize);
+    document.documentElement.style.setProperty('--terminal-font-size', fontSize);
     document.querySelectorAll('.terminal-box').forEach((el) => {
         el.style.fontSize = fontSize;
     });
-    if (prefTerminalFontSize) prefTerminalFontSize.value = fontSize;
+    if (prefTerminalFontSize) {
+        if (!Array.from(prefTerminalFontSize.options).some((opt) => opt.value === fontSize)) {
+            const customOpt = document.createElement('option');
+            customOpt.value = fontSize;
+            customOpt.textContent = `${fontSize} (Custom)`;
+            prefTerminalFontSize.appendChild(customOpt);
+        }
+        prefTerminalFontSize.value = fontSize;
+    }
 
     const accent = ALLOWED_ACCENT_COLORS.has(prefs.accentColor) ? prefs.accentColor : '#8b5cf6';
     document.documentElement.style.setProperty('--accent-purple', accent);
+    document.documentElement.style.setProperty('--accent-primary', accent);
     if (prefAccentColor) prefAccentColor.value = accent;
+
+    const borderColor = ALLOWED_BORDER_COLORS.has(prefs.borderColor) ? prefs.borderColor : accent;
+    document.documentElement.style.setProperty('--accent-border', borderColor);
+    if (prefBorderColor) prefBorderColor.value = borderColor;
+
+    const darkness = ALLOWED_DARKNESS_THEMES.has(prefs.themeDarkness) ? prefs.themeDarkness : 'obsidian';
+    document.documentElement.dataset.themeDarkness = darkness;
+    if (prefThemeDarkness) prefThemeDarkness.value = darkness;
 
     const autoPoll = prefs.autoPoll !== undefined ? Boolean(prefs.autoPoll) : true;
     state.autoPollEnabled = autoPoll;
@@ -67,12 +110,127 @@ export function applySavedPreferences() {
 }
 
 export function syncUserSettingsInfo() {
+    if (profileFullNameInput) {
+        profileFullNameInput.value = state.currentUser?.fullName || '';
+    }
+    if (profileSurnameInput) {
+        profileSurnameInput.value = state.currentUser?.surname || '';
+    }
+    if (profileUsernameInput) {
+        profileUsernameInput.value = state.currentUser?.username || '';
+    }
+    if (profileUsernameStatus) {
+        profileUsernameStatus.textContent = '';
+    }
     if (profileEmailInput) {
         profileEmailInput.value = state.currentUser?.email || '';
     }
     if (profileProjectCount) {
         const count = state.cachedProjects.length;
         profileProjectCount.textContent = `${count} ${count === 1 ? 'project' : 'projects'}`;
+    }
+}
+
+async function checkProfileUsernameAvailability(candidate, seq) {
+    try {
+        const res = await fetch(
+            `/api/auth/check-username?username=${encodeURIComponent(candidate)}`,
+            { credentials: 'same-origin', cache: 'no-store' }
+        );
+        if (seq !== usernameCheckSeq) return;
+        if (handleUnauthorized(res)) return;
+        const data = await parseJsonSafe(res);
+        if (seq !== usernameCheckSeq) return;
+
+        if (!res.ok) {
+            if (profileUsernameStatus) profileUsernameStatus.textContent = data.error || 'Invalid username.';
+            return;
+        }
+        if (profileUsernameStatus) {
+            profileUsernameStatus.textContent = data.available
+                ? `✓ "${candidate}" is available`
+                : (data.reason || `"${candidate}" is already taken.`);
+        }
+    } catch (_) {}
+}
+
+function scheduleProfileUsernameCheck() {
+    if (usernameCheckTimer) {
+        clearTimeout(usernameCheckTimer);
+        usernameCheckTimer = null;
+    }
+    const seq = ++usernameCheckSeq;
+    const candidate = String(profileUsernameInput?.value || '').trim().toLowerCase();
+    const current = String(state.currentUser?.username || '').trim().toLowerCase();
+
+    if (!candidate || candidate === current) {
+        if (profileUsernameStatus) profileUsernameStatus.textContent = '';
+        return;
+    }
+    if (!USERNAME_REGEX.test(candidate)) {
+        if (profileUsernameStatus) {
+            profileUsernameStatus.textContent = 'Use 3–30 lowercase letters, digits, ".", "_", or "-".';
+        }
+        return;
+    }
+
+    if (profileUsernameStatus) profileUsernameStatus.textContent = 'Checking availability...';
+    usernameCheckTimer = setTimeout(() => {
+        checkProfileUsernameAvailability(candidate, seq);
+    }, 300);
+}
+
+async function handleSaveProfile() {
+    const fullName = String(profileFullNameInput?.value || '').trim();
+    const surname = String(profileSurnameInput?.value || '').trim();
+    const username = String(profileUsernameInput?.value || '').trim().toLowerCase();
+
+    if (!fullName || !surname) {
+        if (profileSaveFeedback) profileSaveFeedback.textContent = 'Name and surname are required.';
+        return;
+    }
+    if (!USERNAME_REGEX.test(username)) {
+        if (profileSaveFeedback) {
+            profileSaveFeedback.textContent = 'Username must be 3–30 chars (a-z, 0-9, ".", "_", "-").';
+        }
+        return;
+    }
+
+    if (saveProfileBtn) {
+        saveProfileBtn.disabled = true;
+        saveProfileBtn.textContent = 'Saving...';
+    }
+    if (profileSaveFeedback) profileSaveFeedback.textContent = '';
+
+    try {
+        const res = await fetch('/api/auth/profile', {
+            method: 'PATCH',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fullName, surname, username })
+        });
+        if (handleUnauthorized(res)) return;
+        const data = await parseJsonSafe(res);
+        if (!res.ok || !data.user) {
+            if (profileSaveFeedback) profileSaveFeedback.textContent = data.error || 'Could not update profile.';
+            return;
+        }
+        state.currentUser = { ...state.currentUser, ...data.user };
+        const emailBadge = document.getElementById('userEmailLabel');
+        if (emailBadge) {
+            emailBadge.textContent = state.currentUser.username
+                ? `${state.currentUser.username} (${state.currentUser.email})`
+                : state.currentUser.email;
+        }
+        syncUserSettingsInfo();
+        if (profileSaveFeedback) profileSaveFeedback.textContent = data.message || 'Profile saved.';
+    } catch (err) {
+        if (profileSaveFeedback) profileSaveFeedback.textContent = `Save error: ${err.message}`;
+    } finally {
+        if (saveProfileBtn) {
+            saveProfileBtn.disabled = false;
+            saveProfileBtn.textContent = 'Save Profile';
+        }
     }
 }
 
@@ -141,6 +299,7 @@ function closeDeleteAccountModal() {
 export function openUserSettings(tab = 'profile') {
     syncUserSettingsInfo();
     setUserTab(tab);
+    if (profileSaveFeedback) profileSaveFeedback.textContent = '';
     if (deleteAccountFeedback) deleteAccountFeedback.textContent = '';
     closeDeleteAccountModal();
     navigateTo('userSettings', 'User Settings');
@@ -157,10 +316,18 @@ export function initUserSettingsModule(callbacks = {}) {
         other: document.getElementById('userTab-other')
     };
 
+    profileFullNameInput = document.getElementById('profileFullNameInput');
+    profileSurnameInput = document.getElementById('profileSurnameInput');
+    profileUsernameInput = document.getElementById('profileUsernameInput');
+    profileUsernameStatus = document.getElementById('profileUsernameStatus');
     profileEmailInput = document.getElementById('profileEmailInput');
     profileProjectCount = document.getElementById('profileProjectCount');
+    profileSaveFeedback = document.getElementById('profileSaveFeedback');
+    saveProfileBtn = document.getElementById('saveProfileBtn');
     prefTerminalFontSize = document.getElementById('prefTerminalFontSize');
     prefAccentColor = document.getElementById('prefAccentColor');
+    prefBorderColor = document.getElementById('prefBorderColor');
+    prefThemeDarkness = document.getElementById('prefThemeDarkness');
     securitySignOutBtn = document.getElementById('securitySignOutBtn');
     prefAutoPoll = document.getElementById('prefAutoPoll');
     prefAutoPollLabel = document.getElementById('prefAutoPollLabel');
@@ -192,13 +359,32 @@ export function initUserSettingsModule(callbacks = {}) {
         setUserTab(btn.dataset.userTab);
     });
 
+    profileUsernameInput?.addEventListener('input', scheduleProfileUsernameCheck);
+    saveProfileBtn?.addEventListener('click', handleSaveProfile);
+
     prefTerminalFontSize?.addEventListener('change', () => {
         savePrefs({ terminalFontSize: prefTerminalFontSize.value });
         applySavedPreferences();
     });
 
     prefAccentColor?.addEventListener('change', () => {
-        savePrefs({ accentColor: prefAccentColor.value });
+        const nextAccent = prefAccentColor.value;
+        const patch = { accentColor: nextAccent };
+        if (!prefBorderColor || !prefBorderColor.dataset.userPicked) {
+            patch.borderColor = nextAccent;
+        }
+        savePrefs(patch);
+        applySavedPreferences();
+    });
+
+    prefBorderColor?.addEventListener('change', () => {
+        prefBorderColor.dataset.userPicked = '1';
+        savePrefs({ borderColor: prefBorderColor.value });
+        applySavedPreferences();
+    });
+
+    prefThemeDarkness?.addEventListener('change', () => {
+        savePrefs({ themeDarkness: prefThemeDarkness.value });
         applySavedPreferences();
     });
 

@@ -63,7 +63,8 @@
     color: var(--text-secondary);
     border: 1px solid var(--border-subtle);
     border-radius: 3px;
-    padding: 0.2rem 0.55rem;
+    padding: 0.35rem 0.65rem;
+    min-height: 36px;
     font-family: var(--font-mono);
     font-size: 11px;
     cursor: pointer;
@@ -71,14 +72,14 @@
 }
 
 .btn-chip:hover:not(:disabled) {
-    border-color: var(--border-focus);
+    border-color: var(--accent-border);
     color: var(--text-primary);
 }
 
 .btn-chip.is-active {
-    background: rgba(139, 92, 246, 0.18);
-    border-color: rgba(139, 92, 246, 0.45);
-    color: #c4b5fd;
+    background: color-mix(in srgb, var(--accent-primary) 20%, transparent);
+    border-color: var(--accent-border);
+    color: var(--text-primary);
 }
 
 .btn-chip:disabled {
@@ -148,13 +149,13 @@
 
 .settings-subtab:hover {
     color: var(--text-primary);
-    border-color: var(--border-focus);
+    border-color: var(--accent-border);
 }
 
 .settings-subtab.active {
     background: var(--bg-prefix);
     color: var(--text-primary);
-    border-color: var(--accent-purple);
+    border-color: var(--accent-border);
 }
 
 .panel-footer-actions {
@@ -169,20 +170,20 @@
 
 .env-raw-textarea {
     width: 100%;
-    background: #070708;
+    background: var(--bg-canvas);
     border: 1px solid var(--border-subtle);
     border-radius: 4px;
     color: var(--text-primary);
     padding: 0.85rem 1rem;
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-size: var(--terminal-font-size);
     line-height: 1.6;
     resize: vertical;
 }
 
 .env-raw-textarea:focus {
     outline: none;
-    border-color: var(--border-focus);
+    border-color: var(--accent-border);
 }
 
 /* Hamburger Slide-Over Drawer */
@@ -201,7 +202,7 @@
     width: 300px;
     max-width: 88vw;
     background: var(--bg-panel);
-    border-left: 1px solid var(--border-subtle);
+    border-left: 1px solid var(--accent-border);
     z-index: 100;
     display: flex;
     flex-direction: column;
@@ -255,6 +256,7 @@
     border: 1px solid transparent;
     border-radius: 4px;
     padding: 0.55rem 0.75rem;
+    min-height: 40px;
     font-size: 13px;
     cursor: pointer;
     transition: all 0.15s;
@@ -268,23 +270,33 @@
 .drawer-item.active {
     background: var(--bg-input);
     color: var(--text-primary);
-    border-color: var(--accent-purple);
+    border-color: var(--accent-border);
 }
 
 .drawer-item-warn {
-    color: #c4b5fd;
-    border-color: rgba(139, 92, 246, 0.3);
-    background: rgba(139, 92, 246, 0.08);
+    color: var(--text-primary);
+    border-color: color-mix(in srgb, var(--accent-border) 45%, transparent);
+    background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
 }
 
 .drawer-item-warn:hover {
-    background: rgba(139, 92, 246, 0.18);
-    color: #ddd6fe;
+    background: color-mix(in srgb, var(--accent-primary) 22%, transparent);
+    color: var(--text-primary);
 }
 
 @media (max-width: 900px) {
     .project-meta-strip,
     .metrics-grid {
         grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 768px) {
+    .metrics-grid {
+        padding: 1rem;
+    }
+
+    .panel-footer-actions {
+        padding: 0.9rem 1rem;
     }
 }

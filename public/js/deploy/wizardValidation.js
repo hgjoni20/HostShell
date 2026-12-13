@@ -29,6 +29,10 @@ export function validateStep(step) {
         const rawName = dom.serviceNameInput.value.trim();
         if (!SLUG_REGEX.test(rawName)) {
             fail('serviceName', 'Use 2–50 lowercase letters (a-z), digits, and hyphens only (no spaces or leading/trailing "-").');
+        } else if (ctx.isCheckingServiceName) {
+            fail('serviceName', 'Checking project name availability. Please wait a moment...');
+        } else if (ctx.serviceNameTaken) {
+            fail('serviceName', `Project name "${rawName}" is already in use.`);
         }
         if (!dom.computePlanSelect.value) {
             fail('computePlan', 'Select a compute tier or Static Website.');

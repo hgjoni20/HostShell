@@ -8,8 +8,8 @@
     padding: 0.7rem 1rem;
     margin-bottom: 1.15rem;
     border-radius: 4px;
-    border: 1px solid rgba(139, 92, 246, 0.35);
-    background: rgba(139, 92, 246, 0.1);
+    border: 1px solid color-mix(in srgb, var(--accent-border) 45%, transparent);
+    background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
     color: var(--text-primary);
     font-size: 13px;
 }
@@ -26,6 +26,7 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.5rem 0.85rem;
+    min-height: 40px;
     border-radius: 4px;
     border: 1px solid var(--border-subtle);
     background: var(--bg-panel);
@@ -38,7 +39,7 @@
 
 .wizard-step-pill:hover {
     color: var(--text-primary);
-    border-color: var(--border-focus);
+    border-color: var(--accent-border);
 }
 
 .wizard-step-pill .step-num {
@@ -57,12 +58,12 @@
 
 .wizard-step-pill.active {
     color: var(--text-primary);
-    border-color: var(--accent-purple);
-    background: rgba(139, 92, 246, 0.14);
+    border-color: var(--accent-border);
+    background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
 }
 
 .wizard-step-pill.active .step-num {
-    background: var(--accent-purple);
+    background: var(--accent-primary);
     color: var(--text-primary);
 }
 
@@ -74,6 +75,68 @@
 .wizard-step-pill.completed .step-num {
     background: rgba(16, 185, 129, 0.16);
     color: #6ee7b7;
+}
+
+/* Live Name Availability Indicator (Step 1) */
+.field-availability {
+    display: block;
+    margin-top: 0.4rem;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.field-availability:empty {
+    display: none;
+}
+
+.field-availability.is-checking {
+    color: var(--text-secondary);
+}
+
+.field-availability.is-available {
+    color: #6ee7b7;
+}
+
+.field-availability.is-taken,
+.field-availability.is-error {
+    color: #fca5a5;
+}
+
+/* Expandable Advanced Section */
+.advanced-section-wrap {
+    border-top: 1px solid var(--border-subtle);
+}
+
+.advanced-toggle-btn {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.95rem 1.5rem;
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.advanced-toggle-btn:hover {
+    background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-input));
+}
+
+.advanced-toggle-meta {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.advanced-panel {
+    border-top: 1px solid var(--border-subtle);
+    background: color-mix(in srgb, var(--bg-input) 55%, transparent);
 }
 
 .wizard-actions-bar {
@@ -122,7 +185,7 @@
     gap: 0.5rem;
 }
 
-/* Step 5 Pre-Deploy Summary */
+/* Pre-Deploy Summary */
 .wizard-review-box {
     padding: 1.15rem 1.5rem;
     border-top: 1px solid var(--border-subtle);
@@ -175,7 +238,7 @@
 }
 
 .draft-tile:hover {
-    border-color: var(--border-focus);
+    border-color: var(--accent-border);
     background: var(--bg-input);
 }
 
@@ -190,5 +253,21 @@
 @media (max-width: 900px) {
     .wizard-review-grid {
         grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 768px) {
+    .wizard-stepper {
+        gap: 0.35rem;
+    }
+
+    .wizard-step-pill {
+        flex: 1 1 auto;
+        justify-content: center;
+    }
+
+    .advanced-toggle-btn,
+    .wizard-review-box {
+        padding: 0.9rem 1rem;
     }
 }
