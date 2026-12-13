@@ -19,11 +19,53 @@ const PORT = process.env.PORT || 4000;
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
+const PREVIEW_SANDBOX_CSP = 'sandbox allow-forms allow-scripts';
+
 // Internal preview proxy (disabled in production when Caddy subdomains are active)
-const enablePreviewProxy = process.env.ENABLE_CADDY !== 'true' || process.env.ALLOW_SAME_ORIGIN_PREVIEW === 'true';
+const enablePreviewProxy =
+    process.env.ENABLE_CADDY !== 'true' || process.env.ALLOW_SAME_ORIGIN_PREVIEW === 'true';
 
 if (enablePreviewProxy) {
-    app.use('/preview/:name', proxyToService);
+    if (process.env.ALLOW_SAME_ORIGIN_PREVIEW === 'true') {
+        console.warn(
+            '[SECURITY WARNING] ALLOW_SAME_ORIGIN_PREVIEW=true is active. ' +
+            'User apps on /preview/:name share the control panel host (sandbox CSP enforced). ' +
+            'Disable this in production and use Caddy subdomain isolation.'
+        );
+    }
+
+    app.use('/preview/:name', (_req, res, next) => {
+        res.setHeader('Content-Security-Policy', PREVIEW_SANDBOX_CSP);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+
+        // Defense-in-depth: strip Set-Cookie and prevent upstream apps from overriding sandbox CSP
+        const origWriteHead = res.writeHead.bind(res);
+        res.writeHead = (statusCode, statusMessage, headers) => {
+            const rawHeaders = typeof statusMessage === 'object' ? statusMessage : headers;
+            if (rawHeaders && typeof rawHeaders === 'object') {
+                const sanitized = {};
+                for (const [k, v] of Object.entries(rawHeaders)) {
+                    const lower = k.toLowerCase();
+                    if (lower === 'set-cookie' || lower === 'content-security-policy') continue;
+                    sanitized[k] = v;
+                }
+                sanitized['Content-Security-Policy'] = PREVIEW_SANDBOX_CSP;
+                sanitized['X-Content-Type-Options'] = 'nosniff';
+                sanitized['Referrer-Policy'] = 'no-referrer';
+
+                return typeof statusMessage === 'object'
+                    ? origWriteHead(statusCode, sanitized)
+                    : origWriteHead(statusCode, statusMessage, sanitized);
+            }
+
+            res.removeHeader('set-cookie');
+            res.setHeader('Content-Security-Policy', PREVIEW_SANDBOX_CSP);
+            return origWriteHead(statusCode, statusMessage, headers);
+        };
+
+        next();
+    }, proxyToService);
 } else {
     app.use('/preview/:name', (_req, res) => {
         res.status(404).type('text/plain').send('Preview proxy is disabled when Caddy subdomains are enabled.');

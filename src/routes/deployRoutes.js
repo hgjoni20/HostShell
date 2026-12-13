@@ -45,17 +45,17 @@ router.post(
     uploadDatabaseSeed
 );
 router.get('/services', listServices);
-router.get('/services/check', checkContainersEndpoint);
+router.get('/services/check', serviceActionRateLimit, checkContainersEndpoint);
 router.get('/services/check-name', checkNameRateLimit, checkServiceNameAvailability);
 router.post('/services/deploy', deployRateLimit, validateServicePayload, createOrDeployService);
 router.post('/services/:name/restart', serviceActionRateLimit, validateServiceNameParam, restartService);
 router.post('/services/:name/redeploy', deployRateLimit, validateServiceNameParam, redeployService);
 router.get('/services/:name/database/backup', serviceActionRateLimit, validateServiceNameParam, downloadSqliteBackup);
-router.patch('/services/:name', validateServiceNameParam, validateServicePatchPayload, updateServiceSettings);
+router.patch('/services/:name', serviceActionRateLimit, validateServiceNameParam, validateServicePatchPayload, updateServiceSettings);
 router.patch('/services/:name/rename', serviceActionRateLimit, validateServiceNameParam, renameService);
-router.patch('/services/:name/maintenance', validateServiceNameParam, setMaintenanceMode);
-router.delete('/services/:name', validateServiceNameParam, deleteService);
+router.patch('/services/:name/maintenance', serviceActionRateLimit, validateServiceNameParam, setMaintenanceMode);
+router.delete('/services/:name', serviceActionRateLimit, validateServiceNameParam, deleteService);
 router.get('/services/:name/build-logs', validateServiceNameParam, fetchBuildLogs);
-router.get('/services/:name/logs', validateServiceNameParam, fetchLogs);
+router.get('/services/:name/logs', serviceActionRateLimit, validateServiceNameParam, fetchLogs);
 
 module.exports = router;

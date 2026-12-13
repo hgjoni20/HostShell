@@ -15,6 +15,7 @@ jobs:
       NODE_ENV: test
       ENABLE_CADDY: 'false'
       CADDY_IN_DOCKER: 'false'
+      DOCKER_PRUNE_ON_DEPLOY: 'false'
 
     steps:
       - name: Checkout repository
@@ -28,6 +29,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Pull alpine for Docker integration tests
+        run: docker pull alpine:latest
 
       - name: Run tests
         run: npm test

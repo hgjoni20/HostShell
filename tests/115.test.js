@@ -17,15 +17,10 @@ async function pickLocalTestImage() {
     const candidates = ['alpine:latest', 'busybox:latest', 'node:22-alpine', 'node:20-alpine'];
 
     for (const candidate of candidates) {
-        const found = images.some((img) => Array.isArray(img.RepoTags) && img.RepoTags.includes(candidate));
+        const found = images.some(
+            (img) => Array.isArray(img.RepoTags) && img.RepoTags.includes(candidate)
+        );
         if (found) return candidate;
-    }
-
-    // Fallback to any tagged local image that has /bin/sh
-    for (const img of images) {
-        if (Array.isArray(img.RepoTags) && img.RepoTags.length > 0 && img.RepoTags[0] !== '<none>:<none>') {
-            return img.RepoTags[0];
-        }
     }
 
     return null;
@@ -40,7 +35,7 @@ test('Container restart policy promotion (real Docker Engine integration)', asyn
 
     const testImage = await pickLocalTestImage();
     if (!testImage) {
-        t.skip('No local Docker image available (pull alpine:latest to run this test)');
+        t.skip('No local shell image available (pull alpine:latest to run this test)');
         return;
     }
 
@@ -49,6 +44,7 @@ test('Container restart policy promotion (real Docker Engine integration)', asyn
         const container = await docker.createContainer({
             Image: testImage,
             name,
+            Entrypoint: [],
             Cmd: ['sh', '-c', 'sleep 30'],
             HostConfig: {
                 RestartPolicy: { Name: 'no' }
@@ -84,6 +80,7 @@ test('Container restart policy promotion (real Docker Engine integration)', asyn
         const container = await docker.createContainer({
             Image: testImage,
             name,
+            Entrypoint: [],
             Cmd: ['sh', '-c', 'exit 1'],
             HostConfig: {
                 RestartPolicy: { Name: 'no' }
@@ -116,6 +113,7 @@ test('Container restart policy promotion (real Docker Engine integration)', asyn
         const container = await docker.createContainer({
             Image: testImage,
             name,
+            Entrypoint: [],
             Cmd: ['sh', '-c', 'sleep 30'],
             HostConfig: {
                 RestartPolicy: { Name: 'no' }

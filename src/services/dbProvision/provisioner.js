@@ -24,9 +24,23 @@ const {
 
 const execFileAsync = promisify(execFile);
 
+function escapePgPassField(value) {
+    return String(value ?? '')
+        .replace(/[\r\n]/g, '')
+        .replace(/\\/g, '\\\\')
+        .replace(/:/g, '\\:');
+}
+
+function escapeMysqlCnfValue(value) {
+    return String(value ?? '')
+        .replace(/[\r\n]/g, '')
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"');
+}
+
 async function runWithPgPass(container, secret, fn) {
     const passFile = `/tmp/.pgpass_${crypto.randomBytes(12).toString('hex')}`;
-    const line = `*:*:*:*:${String(secret ?? '').replace(/[:\r\n]/g, '')}\n`;
+    const line = `*:*:*:*:${escapePgPassField(secret)}\n`;
     const encodedLine = Buffer.from(line, 'utf8').toString('base64');
 
     await execFileAsync('docker', [
@@ -52,8 +66,9 @@ async function runWithPgPass(container, secret, fn) {
 
 async function runWithMysqlDefaultsFile(container, user, secret, fn) {
     const cnfFile = `/tmp/.my_${crypto.randomBytes(12).toString('hex')}.cnf`;
-    const escapedSecret = String(secret ?? '').replace(/["\\\r\n]/g, '');
-    const content = `[client]\nuser="${user}"\npassword="${escapedSecret}"\n`;
+    const escapedUser = escapeMysqlCnfValue(user);
+    const escapedSecret = escapeMysqlCnfValue(secret);
+    const content = `[client]\nuser="${escapedUser}"\npassword="${escapedSecret}"\n`;
     const encoded = Buffer.from(content, 'utf8').toString('base64');
 
     await execFileAsync('docker', [
@@ -343,6 +358,8 @@ async function dropProvisionedDatabase({ engine, dbName, dbUser }) {
 }
 
 module.exports = {
+    escapePgPassField,
+    escapeMysqlCnfValue,
     runWithPgPass,
     runWithMysqlDefaultsFile,
     provisionDatabaseFromDraft,
