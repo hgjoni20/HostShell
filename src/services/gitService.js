@@ -5,7 +5,11 @@ const os = require('os');
 const path = require('path');
 const { isPrivateOrLocalHostname } = require('../middlewares/validateService');
 
-const BUILDS_ROOT = path.resolve(process.env.BUILDS_ROOT || path.join(os.homedir(), 'minipaas/builds'));
+const BUILDS_ROOT = path.resolve(
+    (process.env.BUILDS_DIR && process.env.BUILDS_DIR.trim()) ||
+    (process.env.BUILDS_ROOT && process.env.BUILDS_ROOT.trim()) ||
+    path.join(os.homedir(), 'minipaas/builds')
+);
 const GIT_CLONE_TIMEOUT_MS = Number(process.env.GIT_CLONE_TIMEOUT_MS || 90000);
 
 function resolveSafeBuildDir(serviceName) {

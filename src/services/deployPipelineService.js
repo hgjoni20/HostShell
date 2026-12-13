@@ -20,10 +20,10 @@ const { runStaticDeployPipeline } = require('./pipeline/staticPipeline');
 
 const activeDeploys = new Set();
 
-function buildPrimaryServiceUrl(serviceName, networking = {}, computePlan = 'standard') {
+function buildPrimaryServiceUrl(serviceName, networking = {}, _computePlan = 'standard') {
     const safeName = normalizeServiceName(serviceName);
 
-    if (computePlan === 'static' || !CADDY_ENABLED) {
+    if (!CADDY_ENABLED) {
         return `/preview/${safeName}/`;
     }
 

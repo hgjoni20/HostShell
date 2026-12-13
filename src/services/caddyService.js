@@ -10,7 +10,11 @@ const CADDYFILE_PATH = process.env.CADDYFILE_PATH || '/etc/caddy/Caddyfile';
 const CADDY_CONTAINER = process.env.CADDY_CONTAINER || 'minipaas-caddy';
 const CADDY_ENABLED = process.env.ENABLE_CADDY === 'true';
 const CADDY_IN_DOCKER = process.env.CADDY_IN_DOCKER !== 'false';
-const STATIC_SERVE_ROOT = path.resolve(process.env.STATIC_SERVE_ROOT || '/srv/static');
+const STATIC_SERVE_ROOT = path.resolve(
+    (process.env.STATIC_DIR && process.env.STATIC_DIR.trim()) ||
+    (process.env.STATIC_SERVE_ROOT && process.env.STATIC_SERVE_ROOT.trim()) ||
+    '/srv/static'
+);
 
 const IS_PROD = process.env.NODE_ENV === 'production';
 const BASE_DOMAIN = process.env.BASE_DOMAIN || (IS_PROD ? 'example.com' : 'localhost');
