@@ -48,10 +48,8 @@ function updateLogModeButtonLabel(mode) {
     if (!loadContainerLogsBtn) return;
     if (mode === 'app') {
         loadContainerLogsBtn.textContent = state.containerLogsLoaded ? 'Refresh App Logs' : 'Load App Logs';
-    } else if (mode === 'runtime') {
-        loadContainerLogsBtn.textContent = 'Refresh Build Logs';
     } else {
-        loadContainerLogsBtn.textContent = 'Load Request Logs';
+        loadContainerLogsBtn.textContent = 'Refresh Build Logs';
     }
 }
 
@@ -73,15 +71,13 @@ function updateLogModeUI(mode) {
     if (!detailLogsSubtitle) return;
     if (mode === 'app') {
         detailLogsSubtitle.textContent = 'Live application stdout/stderr inside the container (loaded on demand)';
-    } else if (mode === 'runtime') {
-        detailLogsSubtitle.textContent = 'Build & deployment pipeline output for this service';
     } else {
-        detailLogsSubtitle.textContent = 'HTTP reverse proxy access logs routed through Caddy';
+        detailLogsSubtitle.textContent = 'Build & deployment pipeline output for this service';
     }
 }
 
 export function setProjectLogMode(mode, autoFetch = true) {
-    const valid = ['app', 'runtime', 'request'].includes(mode) ? mode : 'app';
+    const valid = ['app', 'runtime'].includes(mode) ? mode : 'app';
     updateLogModeUI(valid);
     if (detailLogsTerminal) {
         delete detailLogsTerminal.dataset.renderKey;
@@ -169,35 +165,6 @@ export async function fetchContainerLogsOnDemand(options = {}) {
 
             renderPipelineLogs(detailLogsTerminal, data.logs || '', statusStr);
             return { status: statusStr, logs: data.logs || '' };
-        }
-
-        if (mode === 'request') {
-            const tail = Number(detailLogsTail?.value || 200);
-            const res = await fetch(
-                `/api/services/${encodeURIComponent(projectName)}/request-logs?tail=${encodeURIComponent(tail)}`,
-                { credentials: 'same-origin', cache: 'no-store' }
-            );
-            if (handleUnauthorized(res)) return null;
-            if (state.activeDetailProject !== projectName || state.activeLogMode !== 'request') {
-                return null;
-            }
-            if (res.status === 404) {
-                detailLogsSubtitle.textContent = 'Caddy HTTP request log streaming is scheduled for Phase 4';
-                renderPlainLogs(
-                    detailLogsTerminal,
-                    'Request logs endpoint (/api/services/:name/request-logs) is not enabled on the backend yet.\nOnce Caddy access logging is wired in Phase 4, live HTTP requests will appear here.'
-                );
-                return null;
-            }
-            const data = await parseJsonSafe(res);
-            if (!res.ok) {
-                renderPlainLogs(detailLogsTerminal, data.error || 'Failed to load request logs.');
-                return null;
-            }
-            state.containerLogsLoaded = true;
-            detailLogsSubtitle.textContent = `HTTP access logs · Last fetched at ${new Date().toLocaleTimeString()}`;
-            renderPlainLogs(detailLogsTerminal, data.logs || 'No HTTP requests logged yet.');
-            return data;
         }
 
         // Default: mode === 'app'

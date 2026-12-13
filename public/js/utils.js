@@ -5,6 +5,63 @@ export const DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2
 export const ENV_KEY_REGEX = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+const ALLOWED_STORAGE_PREFIXES = ['hostshell_deploy_wizard_v1:'];
+const ALLOWED_STORAGE_KEYS = new Set([
+    'hostshell_ui_prefs'
+]);
+
+export function isAllowedStorageKey(key) {
+    if (typeof key !== 'string' || !key) return false;
+    if (ALLOWED_STORAGE_KEYS.has(key)) return true;
+    return ALLOWED_STORAGE_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+export function safeStorageGet(key) {
+    if (!isAllowedStorageKey(key)) return null;
+    try {
+        return window.localStorage.getItem(key);
+    } catch (_) {
+        return null;
+    }
+}
+
+export function safeStorageSet(key, value) {
+    if (!isAllowedStorageKey(key)) return false;
+    try {
+        window.localStorage.setItem(key, String(value));
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+export function safeStorageRemove(key) {
+    if (!isAllowedStorageKey(key)) return false;
+    try {
+        window.localStorage.removeItem(key);
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+export function isSafePreviewUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return false;
+    const trimmed = rawUrl.trim();
+    if (!trimmed || /[\r\n\0]/.test(trimmed)) return false;
+
+    if (trimmed.startsWith('/')) {
+        return !trimmed.startsWith('//');
+    }
+
+    try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch (_) {
+        return false;
+    }
+}
+
 export function getProjectPlan(srv) {
     return String(srv?.general?.computePlan || srv?.compute_plan || 'standard').toLowerCase();
 }

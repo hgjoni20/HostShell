@@ -5,7 +5,6 @@ import { parseJsonSafe } from './api.js';
 let engineStatusPill;
 let userAccountBar;
 let userEmailLabel;
-let bottomBuildConsole;
 
 let authTabs;
 let tabSignIn;
@@ -149,7 +148,6 @@ export function showAuthGate(message = '') {
     userEmailLabel.textContent = '';
     userAccountBar.classList.add('hidden');
     engineStatusPill.classList.add('hidden');
-    bottomBuildConsole?.classList.add('hidden');
     otpBox.classList.add('hidden');
     authTabs.classList.remove('hidden');
     authForm.classList.remove('hidden');
@@ -210,7 +208,6 @@ export function initAuthModule(callbacks = {}) {
     engineStatusPill = document.getElementById('engineStatusPill');
     userAccountBar = document.getElementById('userAccountBar');
     userEmailLabel = document.getElementById('userEmailLabel');
-    bottomBuildConsole = document.getElementById('bottomBuildConsole');
 
     authTabs = document.getElementById('authTabs');
     tabSignIn = document.getElementById('tabSignIn');

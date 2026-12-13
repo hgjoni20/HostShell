@@ -122,38 +122,6 @@ async function handleProjectRename() {
     }
 }
 
-async function handleDatabaseExport() {
-    if (!state.activeDetailProject) return;
-    dom.detailExportDbBtn.disabled = true;
-    dom.detailDbFeedback.textContent = 'Checking for database backup...';
-    try {
-        const url = `/api/services/${encodeURIComponent(state.activeDetailProject)}/database/download`;
-        const res = await fetch(url, { credentials: 'same-origin' });
-        if (handleUnauthorized(res)) return;
-        if (!res.ok) {
-            const data = await parseJsonSafe(res);
-            dom.detailDbFeedback.textContent = res.status === 404
-                ? 'No downloadable database found for this project.'
-                : (data.error || `Export failed (HTTP ${res.status}).`);
-            return;
-        }
-        const blob = await res.blob();
-        const downloadUrl = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = downloadUrl;
-        a.download = `${state.activeDetailProject}-backup.db`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(downloadUrl);
-        dom.detailDbFeedback.textContent = 'Database backup downloaded.';
-    } catch (err) {
-        dom.detailDbFeedback.textContent = `Download error: ${err.message}`;
-    } finally {
-        dom.detailExportDbBtn.disabled = false;
-    }
-}
-
 export function bindDangerZoneEvents({ onCloseDetail = () => {} } = {}) {
     // Project Rename live validation + submit
     dom.editProjectNameInput?.addEventListener('input', () => {
@@ -187,9 +155,6 @@ export function bindDangerZoneEvents({ onCloseDetail = () => {} } = {}) {
     });
 
     dom.saveProjectNameBtn?.addEventListener('click', handleProjectRename);
-
-    // Database Backup Export
-    dom.detailExportDbBtn.addEventListener('click', handleDatabaseExport);
 
     // Delete project
     dom.deleteConfirmInput.addEventListener('input', () => {

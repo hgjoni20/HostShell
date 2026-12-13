@@ -6,7 +6,8 @@ import {
     ctx,
     showDetailAction,
     clearDetailAction,
-    resetRenameControls
+    resetRenameControls,
+    getActiveProjectObj
 } from './projectContext.js';
 
 function createEditEnvRow(key = '', val = '') {
@@ -27,8 +28,8 @@ function hasSqliteDatabase(srv) {
 }
 
 function syncSqliteBackupControls(srv) {
-    const exportBtn = document.getElementById('detailExportDbBtn');
-    const feedbackEl = document.getElementById('detailDbFeedback');
+    const exportBtn = dom.detailExportDbBtn || document.getElementById('detailExportDbBtn');
+    const feedbackEl = dom.detailDbFeedback || document.getElementById('detailDbFeedback');
     if (!exportBtn) return;
 
     const supported = hasSqliteDatabase(srv);
@@ -77,8 +78,8 @@ export function populateSettingsForm(srv) {
 
 async function handleDownloadSqliteBackup() {
     const projectName = state.activeDetailProject;
-    const exportBtn = document.getElementById('detailExportDbBtn');
-    const feedbackEl = document.getElementById('detailDbFeedback');
+    const exportBtn = dom.detailExportDbBtn || document.getElementById('detailExportDbBtn');
+    const feedbackEl = dom.detailDbFeedback || document.getElementById('detailDbFeedback');
     if (!projectName) return;
 
     const origText = exportBtn?.textContent || 'Download Database Backup';
@@ -130,7 +131,7 @@ async function handleDownloadSqliteBackup() {
         showDetailAction(msg, true);
     } finally {
         if (exportBtn) {
-            exportBtn.disabled = false;
+            exportBtn.disabled = !hasSqliteDatabase(getActiveProjectObj());
             exportBtn.textContent = origText;
         }
     }
@@ -232,7 +233,8 @@ function collectEditedEnvVars() {
 }
 
 export function bindSettingsEvents() {
-    document.getElementById('detailExportDbBtn')?.addEventListener('click', handleDownloadSqliteBackup);
+    (dom.detailExportDbBtn || document.getElementById('detailExportDbBtn'))
+        ?.addEventListener('click', handleDownloadSqliteBackup);
 
     dom.saveBuildSettingsBtn?.addEventListener('click', () => {
         saveProjectPatch({

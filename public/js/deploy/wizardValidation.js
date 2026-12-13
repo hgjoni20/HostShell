@@ -91,8 +91,8 @@ export function validateStep(step) {
             }
 
             const startCommand = dom.startCommandInput.value.trim();
-            if (!startCommand || startCommand.length > 500 || /[\r\n\0]/.test(startCommand)) {
-                fail('startCommand', 'Entrypoint command is required and must be a single line.');
+            if (startCommand.length > 500 || /[\r\n\0]/.test(startCommand)) {
+                fail('startCommand', 'Entrypoint command must be a single line (max 500 characters).');
             }
         }
     }

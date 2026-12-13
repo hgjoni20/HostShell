@@ -5,8 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>HostShell — Deployment Workspace</title>
     <link rel="stylesheet" href="style.css">
-    <link rel="icon" type="image/png" href="../assets/favicon.png" />
-    <link rel="shortcut icon" type="image/png" href="favicon.png" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%238b5cf6'/%3E%3Ctext x='16' y='22' font-family='monospace' font-weight='bold' font-size='15' fill='white' text-anchor='middle'%3EHS%3C/text%3E%3C/svg%3E">
 </head>
 <body>
     <header class="top-bar">
@@ -219,7 +218,7 @@
                         <p>Unique lowercase slug using letters, digits, and hyphens (2–50 chars).</p>
                     </div>
                     <div class="setting-control">
-                        <input type="text" id="serviceName" name="serviceName" placeholder="e.g. portfolio-api" maxlength="50" autocomplete="off" required>
+                        <input type="text" id="serviceName" name="serviceName" placeholder="e.g. my-service" maxlength="50" autocomplete="off" required>
                         <span class="field-error" id="err-serviceName"></span>
                         <small class="hint">Preview endpoint: <code id="previewUrl">/preview/project-slug/</code></small>
                     </div>
@@ -296,12 +295,12 @@
                 <div class="setting-row">
                     <div class="setting-info">
                         <label for="buildCommand">Build Command <span class="tag-optional">Optional</span></label>
-                        <p id="buildCommandHelp">Executed during image build (e.g. <code>npm install</code> or <code>npm run build</code>). If your repo includes a <code>Dockerfile</code>, it takes priority.</p>
+                        <p id="buildCommandHelp">Executed during image build (e.g. <code>npm install</code>, <code>pip install -r requirements.txt</code>, or <code>go build .</code>). Leave blank if not needed or when using a <code>Dockerfile</code>.</p>
                     </div>
                     <div class="setting-control">
                         <div class="terminal-input" id="wrap-buildCommand">
                             <span class="prompt-prefix" id="buildPrefix">./ $</span>
-                            <input type="text" id="buildCommand" name="buildCommand" value="npm install" maxlength="500" autocomplete="off">
+                            <input type="text" id="buildCommand" name="buildCommand" placeholder="e.g. npm install, pip install -r requirements.txt, go build ." maxlength="500" autocomplete="off">
                         </div>
                         <span class="field-error" id="err-buildCommand"></span>
                     </div>
@@ -322,13 +321,13 @@
                 <!-- Container workloads only -->
                 <div class="setting-row" id="preDeployRow">
                     <div class="setting-info">
-                        <label for="preDeployCommand">Pre-Launch Hook <span class="tag-optional">Optional</span></label>
-                        <p>Single-line command executed before startup (e.g. database migrations).</p>
+                        <label for="preDeployCommand">Build-Time Hook <span class="tag-optional">Optional</span></label>
+                        <p>Single-line command executed inside the image during <code>docker build</code> (after Build Command, before startup).</p>
                     </div>
                     <div class="setting-control">
                         <div class="terminal-input" id="wrap-preDeployCommand">
                             <span class="prompt-prefix" id="preDeployPrefix">./ $</span>
-                            <input type="text" id="preDeployCommand" name="preDeployCommand" placeholder="e.g. npx prisma migrate deploy" maxlength="500" autocomplete="off">
+                            <input type="text" id="preDeployCommand" name="preDeployCommand" placeholder="e.g. npx prisma generate" maxlength="500" autocomplete="off">
                         </div>
                         <span class="field-error" id="err-preDeployCommand"></span>
                     </div>
@@ -337,13 +336,13 @@
                 <!-- Container workloads only -->
                 <div class="setting-row" id="startCommandRow">
                     <div class="setting-info">
-                        <label for="startCommand">Entrypoint Command</label>
-                        <p>Command that starts the application process inside the container.</p>
+                        <label for="startCommand">Entrypoint Command <span class="tag-optional">Optional with Dockerfile</span></label>
+                        <p>Command that starts the application process inside the container (leave blank to use your <code>Dockerfile</code> <code>CMD</code>).</p>
                     </div>
                     <div class="setting-control">
                         <div class="terminal-input" id="wrap-startCommand">
                             <span class="prompt-prefix" id="startPrefix">./ $</span>
-                            <input type="text" id="startCommand" name="startCommand" value="node server.js" maxlength="500" autocomplete="off" required>
+                            <input type="text" id="startCommand" name="startCommand" placeholder="e.g. npm start, gunicorn app:app, ./server" maxlength="500" autocomplete="off">
                         </div>
                         <span class="field-error" id="err-startCommand"></span>
                     </div>
@@ -415,7 +414,7 @@
                     </div>
 
                     <div id="bulkEnvPanel" class="bulk-env-panel hidden">
-                        <textarea id="bulkEnvTextarea" class="env-raw-textarea" rows="5" placeholder="DATABASE_URL=postgres://...&#10;NODE_ENV=production&#10;JWT_SECRET=supersecret"></textarea>
+                        <textarea id="bulkEnvTextarea" class="env-raw-textarea" rows="5" placeholder="DATABASE_URL=postgres://...&#10;APP_ENV=production&#10;SECRET_KEY=replace-me"></textarea>
                         <div class="bulk-env-actions">
                             <button type="button" id="cancelBulkEnvBtn" class="btn-secondary btn-compact">Cancel</button>
                             <button type="button" id="applyBulkEnvBtn" class="btn-primary btn-compact">Import Variables</button>
@@ -424,8 +423,8 @@
 
                     <div id="env-list" class="env-list">
                         <div class="env-row">
-                            <input type="text" placeholder="KEY (e.g. NODE_ENV)" class="env-key" value="NODE_ENV" maxlength="128" autocomplete="off">
-                            <input type="text" placeholder="VALUE" class="env-val" value="production" autocomplete="off">
+                            <input type="text" placeholder="KEY (e.g. DATABASE_URL)" class="env-key" maxlength="128" autocomplete="off">
+                            <input type="text" placeholder="VALUE" class="env-val" autocomplete="off">
                             <button type="button" class="btn-icon-remove" title="Remove">✕</button>
                         </div>
                     </div>
@@ -535,7 +534,7 @@
             </div>
         </div>
 
-        <!-- SUBVIEW 2A: LOGS (APP / RUNTIME / REQUEST) -->
+        <!-- SUBVIEW 2A: LOGS (APP / RUNTIME) -->
         <div id="projectSectionLogs">
             <section id="detailLogsPanel" class="panel">
                 <div class="panel-header panel-header-flex">
@@ -543,7 +542,6 @@
                         <div class="log-mode-tabs" id="projectLogModeTabs">
                             <button type="button" class="log-tab active" data-log-mode="app">App Logs</button>
                             <button type="button" class="log-tab" data-log-mode="runtime">Runtime / Build Logs</button>
-                            <button type="button" class="log-tab" data-log-mode="request">Request Logs</button>
                         </div>
                         <p id="detailLogsSubtitle" class="panel-subtitle" style="margin-top:0.45rem;">
                             Live application stdout/stderr inside the container (loaded on demand)
@@ -728,7 +726,7 @@
                             <p>Executed during Docker build or static asset compilation.</p>
                         </div>
                         <div class="setting-control">
-                            <input type="text" id="editBuildCommand" placeholder="npm install">
+                            <input type="text" id="editBuildCommand" placeholder="e.g. npm install, pip install -r requirements.txt">
                         </div>
                     </div>
 
@@ -770,21 +768,21 @@
 
                     <div class="setting-row">
                         <div class="setting-info">
-                            <label for="editPreDeployCommand">Pre-Launch Hook</label>
-                            <p>Command executed prior to starting the app process.</p>
+                            <label for="editPreDeployCommand">Build-Time Hook</label>
+                            <p>Single-line command executed during <code>docker build</code> after the build step.</p>
                         </div>
                         <div class="setting-control">
-                            <input type="text" id="editPreDeployCommand" placeholder="e.g. npx prisma migrate deploy">
+                            <input type="text" id="editPreDeployCommand" placeholder="e.g. npx prisma generate">
                         </div>
                     </div>
 
                     <div class="setting-row">
                         <div class="setting-info">
                             <label for="editStartCommand">Entrypoint Command</label>
-                            <p>Process start command inside the container.</p>
+                            <p>Process start command inside the container (leave blank if defined in <code>Dockerfile</code>).</p>
                         </div>
                         <div class="setting-control">
-                            <input type="text" id="editStartCommand" placeholder="node server.js">
+                            <input type="text" id="editStartCommand" placeholder="e.g. npm start, python app.py, ./server">
                         </div>
                     </div>
 
@@ -836,7 +834,7 @@
 
                     <div class="setting-row single-col hidden" id="editEnvRawWrap">
                         <label for="editEnvRawTextarea" class="muted">Paste KEY=VALUE pairs (one per line):</label>
-                        <textarea id="editEnvRawTextarea" class="env-raw-textarea" rows="8" placeholder="NODE_ENV=production&#10;API_KEY=your_secret_value"></textarea>
+                        <textarea id="editEnvRawTextarea" class="env-raw-textarea" rows="8" placeholder="APP_ENV=production&#10;API_KEY=your_secret_value"></textarea>
                     </div>
 
                     <div class="panel-footer-actions">
@@ -860,7 +858,7 @@
 
             <nav class="drawer-nav">
                 <div class="drawer-group-label">Monitor</div>
-                <button type="button" class="drawer-item active" data-drawer-target="logs">Logs (App / Runtime / Request)</button>
+                <button type="button" class="drawer-item active" data-drawer-target="logs">Logs (App / Runtime)</button>
                 <button type="button" class="drawer-item" data-drawer-target="metrics">Metrics</button>
 
                 <div class="drawer-group-label">Settings</div>
