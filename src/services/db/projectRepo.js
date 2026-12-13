@@ -30,6 +30,17 @@ const upsertStmt = db.prepare(`
         updated_at = excluded.updated_at
 `);
 
+function allocateFreeHostPort() {
+    const usedPorts = new Set(
+        db.prepare('SELECT host_port FROM projects WHERE host_port IS NOT NULL').all().map((r) => r.host_port)
+    );
+    let hostPort = 10000;
+    while (usedPorts.has(hostPort)) {
+        hostPort++;
+    }
+    return hostPort;
+}
+
 const prepareDeploymentAtomic = db.transaction((serviceName, userId, buildRecordFn, options = {}) => {
     const isStatic = Boolean(options?.isStatic);
     const existing = db.prepare('SELECT host_port, user_id FROM projects WHERE name = ?').get(serviceName);
@@ -41,15 +52,11 @@ const prepareDeploymentAtomic = db.transaction((serviceName, userId, buildRecord
             err.statusCode = 409;
             throw err;
         }
-        hostPort = isStatic ? null : existing.host_port;
-    } else if (!isStatic) {
-        const usedPorts = new Set(
-            db.prepare('SELECT host_port FROM projects WHERE host_port IS NOT NULL').all().map((r) => r.host_port)
-        );
-        hostPort = 10000;
-        while (usedPorts.has(hostPort)) {
-            hostPort++;
+        if (!isStatic) {
+            hostPort = existing.host_port || allocateFreeHostPort();
         }
+    } else if (!isStatic) {
+        hostPort = allocateFreeHostPort();
     }
 
     const dbRecord = buildRecordFn(hostPort);
@@ -255,6 +262,7 @@ function deleteProjectByNameForUser(name, userId) {
 }
 
 module.exports = {
+    allocateFreeHostPort,
     prepareDeploymentAtomic,
     appendBuildLog,
     updateProjectDeployResult,

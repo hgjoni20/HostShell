@@ -78,6 +78,19 @@ function classifyError(stage, rawErrorText) {
         return 'Docker image build failed. Verify your Dockerfile and build command.';
     }
 
+    if (stage === 'STAGE') {
+        if (/ENOENT|does not exist|not found|no such file or directory/i.test(text)) {
+            return 'Static publish directory was not found. Verify your publishDirectory setting and build output.';
+        }
+        if (/invalid.*publish|invalid.*static|traversal|outside/i.test(text)) {
+            return 'Invalid publishDirectory path. Use a relative directory inside the repository.';
+        }
+        if (/EACCES|EPERM|permission denied/i.test(text)) {
+            return 'Permission denied while staging static assets. Verify STATIC_DIR ownership and permissions.';
+        }
+        return 'Failed to stage static assets. Verify your publishDirectory and build output.';
+    }
+
     if (stage === 'DEPLOY') {
         if (/unmanaged host container/i.test(text)) {
             return 'Container name conflicts with an existing unmanaged container on the host.';

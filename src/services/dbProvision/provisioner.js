@@ -195,49 +195,58 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
 
         if (seedPath) {
             const seedExt = resolveSeedExtension(seedPath);
-            await runWithPgPass(container, draft.db_pass, async (userPassFile) => {
-                if (seedExt === '.dump' || seedExt === '.backup') {
-                    await runDockerImportStream(
-                        [
-                            'exec',
-                            '-i',
-                            '-e',
-                            `PGPASSFILE=${userPassFile}`,
-                            container,
-                            'pg_restore',
-                            '-w',
-                            '-U',
-                            draft.db_user,
-                            '-d',
-                            draft.db_name,
-                            '--no-owner',
-                            '--no-privileges'
-                        ],
-                        seedPath,
-                        'PostgreSQL'
-                    );
-                } else {
-                    await runDockerImportStream(
-                        [
-                            'exec',
-                            '-i',
-                            '-e',
-                            `PGPASSFILE=${userPassFile}`,
-                            container,
-                            'psql',
-                            '-w',
-                            '-U',
-                            draft.db_user,
-                            '-d',
-                            draft.db_name,
-                            '-v',
-                            'ON_ERROR_STOP=1'
-                        ],
-                        seedPath,
-                        'PostgreSQL'
-                    );
-                }
-            });
+            try {
+                await runWithPgPass(container, draft.db_pass, async (userPassFile) => {
+                    if (seedExt === '.dump' || seedExt === '.backup') {
+                        await runDockerImportStream(
+                            [
+                                'exec',
+                                '-i',
+                                '-e',
+                                `PGPASSFILE=${userPassFile}`,
+                                container,
+                                'pg_restore',
+                                '-w',
+                                '-U',
+                                draft.db_user,
+                                '-d',
+                                draft.db_name,
+                                '--no-owner',
+                                '--no-privileges'
+                            ],
+                            seedPath,
+                            'PostgreSQL'
+                        );
+                    } else {
+                        await runDockerImportStream(
+                            [
+                                'exec',
+                                '-i',
+                                '-e',
+                                `PGPASSFILE=${userPassFile}`,
+                                container,
+                                'psql',
+                                '-w',
+                                '-U',
+                                draft.db_user,
+                                '-d',
+                                draft.db_name,
+                                '-v',
+                                'ON_ERROR_STOP=1'
+                            ],
+                            seedPath,
+                            'PostgreSQL'
+                        );
+                    }
+                });
+            } catch (importErr) {
+                await dropProvisionedDatabase({
+                    engine: 'postgres',
+                    dbName: draft.db_name,
+                    dbUser: draft.db_user
+                }).catch(() => {});
+                throw importErr;
+            }
             await fs.promises.rm(seedPath, { force: true }).catch(() => {});
         }
 
@@ -275,20 +284,29 @@ async function provisionDatabaseFromDraft(draft, serviceName) {
         });
 
         if (seedPath) {
-            await runWithMysqlDefaultsFile(container, draft.db_user, draft.db_pass, async (userCnf) => {
-                await runDockerImportStream(
-                    [
-                        'exec',
-                        '-i',
-                        container,
-                        'mysql',
-                        `--defaults-extra-file=${userCnf}`,
-                        draft.db_name
-                    ],
-                    seedPath,
-                    'MySQL'
-                );
-            });
+            try {
+                await runWithMysqlDefaultsFile(container, draft.db_user, draft.db_pass, async (userCnf) => {
+                    await runDockerImportStream(
+                        [
+                            'exec',
+                            '-i',
+                            container,
+                            'mysql',
+                            `--defaults-extra-file=${userCnf}`,
+                            draft.db_name
+                        ],
+                        seedPath,
+                        'MySQL'
+                    );
+                });
+            } catch (importErr) {
+                await dropProvisionedDatabase({
+                    engine: 'mysql',
+                    dbName: draft.db_name,
+                    dbUser: draft.db_user
+                }).catch(() => {});
+                throw importErr;
+            }
             await fs.promises.rm(seedPath, { force: true }).catch(() => {});
         }
 

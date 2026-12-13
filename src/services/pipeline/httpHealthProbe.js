@@ -126,25 +126,36 @@ async function verifyHttpHealthCheck(serviceName, config, hostPort) {
     };
 }
 
-async function runStartupHealthCheck(serviceName, config, hostPort, logger) {
+async function runStartupHealthCheck(serviceName, config, hostPort, logger, deps = {}) {
+    const waitStabilityFn = deps.waitForContainerStability || waitForContainerStability;
+    const stopFn = deps.stopContainer || stopContainer;
+    const restartFn = deps.restartContainer || restartContainer;
+    const getLogsFn = deps.getContainerLogs || getContainerLogs;
+    const verifyHttpFn = deps.verifyHttpHealthCheck || verifyHttpHealthCheck;
+
     const healthCheckPath = config.deploy?.healthCheckPath || '/';
-    const maxHealthAttempts = Math.max(1, Number(CONTAINER_HEALTH_MAX_ATTEMPTS || 5));
+    const maxHealthAttempts = Math.max(
+        1,
+        Number(deps.maxHealthAttempts ?? CONTAINER_HEALTH_MAX_ATTEMPTS ?? 5)
+    );
     let healthPassed = false;
     let lastStabilityState = null;
     let lastProbeFailure = null;
+    let needsRestart = false;
 
     for (let attempt = 1; attempt <= maxHealthAttempts; attempt++) {
         logger.step('HEALTH', `Running startup health check (${attempt}/${maxHealthAttempts}) on ${healthCheckPath}...`);
 
-        if (attempt > 1) {
-            await restartContainer(serviceName);
+        if (attempt > 1 && needsRestart) {
+            await restartFn(serviceName);
         }
 
-        const stability = await waitForContainerStability(serviceName);
+        const stability = await waitStabilityFn(serviceName);
         lastStabilityState = stability.state || {};
 
         if (stability.stable) {
-            const probe = await verifyHttpHealthCheck(serviceName, config, hostPort);
+            needsRestart = false;
+            const probe = await verifyHttpFn(serviceName, config, hostPort);
             if (probe.ok) {
                 healthPassed = true;
                 const probeNote = probe.skipped
@@ -157,12 +168,13 @@ async function runStartupHealthCheck(serviceName, config, hostPort, logger) {
                 ? `HTTP ${probe.statusCode} on ${probe.path}`
                 : `${probe.path} unreachable (${probe.error})`;
         } else {
+            needsRestart = true;
             lastProbeFailure = `container crashed (exitCode=${lastStabilityState.exitCode ?? 'unknown'})`;
         }
 
         let attemptLogs = '';
         try {
-            attemptLogs = await getContainerLogs(serviceName, 25);
+            attemptLogs = await getLogsFn(serviceName, 25);
         } catch (_) {}
 
         if (attemptLogs && attemptLogs.trim()) {
@@ -170,19 +182,22 @@ async function runStartupHealthCheck(serviceName, config, hostPort, logger) {
         }
 
         if (attempt < maxHealthAttempts) {
+            const retryAction = needsRestart
+                ? 'Restarting container...'
+                : 'Container is still running; waiting to re-probe...';
             logger.step(
                 'HEALTH',
-                `Attempt ${attempt}/${maxHealthAttempts} failed (${lastProbeFailure}). Retrying container start...`
+                `Attempt ${attempt}/${maxHealthAttempts} failed (${lastProbeFailure}). ${retryAction}`
             );
         }
     }
 
     if (!healthPassed) {
-        await stopContainer(serviceName).catch(() => {});
+        await stopFn(serviceName).catch(() => {});
 
         let finalCrashLogs = '';
         try {
-            finalCrashLogs = await getContainerLogs(serviceName, 50);
+            finalCrashLogs = await getLogsFn(serviceName, 50);
         } catch (_) {}
 
         const st = lastStabilityState || {};
