@@ -432,6 +432,29 @@ async function renameContainer(oldServiceName, newServiceName) {
     }
 }
 
+async function renameServiceImage(oldServiceName, newServiceName) {
+    const oldName = normalizeServiceName(oldServiceName);
+    const newName = normalizeServiceName(newServiceName);
+    if (!oldName || !newName || oldName === newName) return false;
+
+    const imagePrefix = (process.env.IMAGE_PREFIX || 'minipaas').trim() || 'minipaas';
+    const oldRepo = `${imagePrefix}/${oldName}`;
+    const newRepo = `${imagePrefix}/${newName}`;
+    const oldTag = `${oldRepo}:latest`;
+
+    const image = docker.getImage(oldTag);
+    try {
+        await image.inspect();
+    } catch (err) {
+        if (err.statusCode === 404) return false;
+        throw err;
+    }
+
+    await image.tag({ repo: newRepo, tag: 'latest' });
+    await image.remove({ force: false }).catch(() => {});
+    return true;
+}
+
 async function removeContainer(serviceName, options = {}) {
     const onRaw = typeof options.onRaw === 'function' ? options.onRaw : () => {};
     const containerName = normalizeServiceName(serviceName);
@@ -484,5 +507,6 @@ module.exports = {
     stopContainer,
     restartContainer,
     renameContainer,
+    renameServiceImage,
     removeContainer
 };

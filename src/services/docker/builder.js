@@ -172,12 +172,17 @@ function sanitizeSingleLine(value, fieldName) {
 }
 
 function generateDockerfile(buildDir, config, onStep = () => {}) {
-    const { build, deploy, networking } = config;
+    const { build = {}, deploy = {}, networking = {} } = config || {};
     const dockerfilePath = path.join(buildDir, 'Dockerfile');
 
     if (fs.existsSync(dockerfilePath)) {
         onStep('BUILD', 'Using existing Dockerfile from repository.');
         return dockerfilePath;
+    }
+
+    const startCommand = sanitizeSingleLine(deploy.startCommand, 'startCommand');
+    if (!startCommand) {
+        throw new Error('deploy.startCommand is required when no Dockerfile is present in the repository.');
     }
 
     const runtimeKey = detectRuntime(buildDir, config);
@@ -188,7 +193,6 @@ function generateDockerfile(buildDir, config, onStep = () => {}) {
 
     const buildCommand = sanitizeSingleLine(build.buildCommand, 'buildCommand');
     const preDeployCommand = sanitizeSingleLine(deploy.preDeployCommand, 'preDeployCommand');
-    const startCommand = sanitizeSingleLine(deploy.startCommand, 'startCommand');
 
     const buildStep = buildCommand ? `RUN ${buildCommand}` : '# No build command specified';
     const preDeploy = preDeployCommand ? `RUN ${preDeployCommand}` : '';
