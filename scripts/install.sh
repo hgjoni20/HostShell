@@ -10,6 +10,7 @@ GREEN='\033[0;32m'
 BLUE='\033[0;34m'
 YELLOW='\033[1;33m'
 RED='\033[0;31m'
+BOLD='\033[1m'
 NC='\033[0m'
 
 log_info()    { echo -e "${BLUE}[INFO]${NC} $1"; }
@@ -28,12 +29,36 @@ else
   APP_DIR="$SCRIPT_DIR"
 fi
 
-APP_USER="${SUDO_USER:-server}"
-if ! id "$APP_USER" >/dev/null 2>&1; then
-  APP_USER="root"
+# Resolve codebase owner/group (or SUDO_USER fallback) so /data matches the code owner
+CODE_OWNER="$(stat -c '%U' "$APP_DIR" 2>/dev/null || echo "")"
+CODE_GROUP="$(stat -c '%G' "$APP_DIR" 2>/dev/null || echo "")"
+if [[ -z "$CODE_OWNER" || "$CODE_OWNER" == "UNKNOWN" ]]; then
+  CODE_OWNER="${SUDO_USER:-root}"
 fi
+if [[ -z "$CODE_GROUP" || "$CODE_GROUP" == "UNKNOWN" ]]; then
+  CODE_GROUP="$(id -gn "$CODE_OWNER" 2>/dev/null || echo "root")"
+fi
+APP_USER="$CODE_OWNER"
+
+apply_data_ownership() {
+  mkdir -p "$DATA_DIR"
+  chown -R "${CODE_OWNER}:${CODE_GROUP}" "$DATA_DIR"
+  chmod 775 "$DATA_DIR"
+  if [[ -f "$DB_FILE" ]]; then
+    chown "${CODE_OWNER}:${CODE_GROUP}" "$DB_FILE"
+    chmod 664 "$DB_FILE"
+  fi
+  for wal_part in "${DB_FILE}-wal" "${DB_FILE}-shm"; do
+    if [[ -f "$wal_part" ]]; then
+      chown "${CODE_OWNER}:${CODE_GROUP}" "$wal_part" || true
+      chmod 664 "$wal_part" || true
+    fi
+  done
+}
 
 SERVICE_NAME="hostshell.service"
+DATA_DIR="${APP_DIR}/data"
+DB_FILE="${DATA_DIR}/hostshell.db"
 VAR_LIB_DIR="/var/lib/hostshell"
 SQLITE_DIR="${VAR_LIB_DIR}/service-dbs"
 BACKUP_DIR="${VAR_LIB_DIR}/backups"
@@ -109,11 +134,12 @@ fi
 
 # 5. HostShell directories & permissions
 log_info "Creating HostShell data, build, static, and backup directories..."
-mkdir -p "$SQLITE_DIR" "$BACKUP_DIR" "$SERVICES_BACKUP_DIR" "$BUILDS_DIR" "$STATIC_DIR"
+mkdir -p "$DATA_DIR" "$SQLITE_DIR" "$BACKUP_DIR" "$SERVICES_BACKUP_DIR" "$BUILDS_DIR" "$STATIC_DIR"
 chown -R root:root "$VAR_LIB_DIR"
 chmod 755 "$VAR_LIB_DIR" "$SQLITE_DIR" "$BUILDS_DIR" "$STATIC_DIR"
 chmod 700 "$BACKUP_DIR" "$SERVICES_BACKUP_DIR"
-log_success "Directories created with secure permissions."
+apply_data_ownership
+log_success "Directories created (${DATA_DIR} owned by ${CODE_OWNER}:${CODE_GROUP})."
 
 # 6. Dedicated Docker network
 if ! docker network inspect "$DOCKER_NET" >/dev/null 2>&1; then
@@ -124,7 +150,7 @@ else
   log_success "Network '${DOCKER_NET}' already exists."
 fi
 
-# 7. Server IP & .env configuration
+# 7. Server IP, Mode (Personal / Multi-User) & .env configuration
 DETECTED_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo ""
 read -rp "Enter Server IP [${DETECTED_IP:-127.0.0.1}]: " INPUT_IP
@@ -132,6 +158,45 @@ SERVER_IP="${INPUT_IP:-${DETECTED_IP:-127.0.0.1}}"
 
 read -rp "Enter Base Domain [${SERVER_IP}.nip.io]: " INPUT_DOMAIN
 BASE_DOMAIN="${INPUT_DOMAIN:-${SERVER_IP}.nip.io}"
+
+echo ""
+echo "Select HostShell mode:"
+echo "  1) personal  - Single personal admin account (admin@hostshell.local), no OTP needed"
+echo "  2) multiuser - Multi-user registration with SMTP OTP verification"
+read -rp "Choose mode [1=personal / 2=multiuser] (default: 1): " MODE_CHOICE
+
+case "${MODE_CHOICE:-1}" in
+  2|multiuser|MULTIUSER|multi-user|MULTI-USER)
+    APP_MODE="multiuser"
+    PERSONAL_MODE_FLAG="false"
+    ;;
+  *)
+    APP_MODE="personal"
+    PERSONAL_MODE_FLAG="true"
+    ;;
+esac
+
+SMTP_HOST=""
+SMTP_PORT=""
+SMTP_SECURE="false"
+SMTP_USER=""
+SMTP_PASS=""
+SMTP_FROM=""
+
+if [[ "$APP_MODE" == "multiuser" ]]; then
+  echo ""
+  log_info "Configure SMTP settings for OTP email verification:"
+  read -rp "SMTP Host (e.g. smtp.gmail.com): " SMTP_HOST
+  read -rp "SMTP Port [587]: " INPUT_SMTP_PORT
+  SMTP_PORT="${INPUT_SMTP_PORT:-587}"
+  read -rp "SMTP Secure / SSL-TLS on 465? (true/false) [false]: " INPUT_SMTP_SEC
+  SMTP_SECURE="${INPUT_SMTP_SEC:-false}"
+  read -rp "SMTP Username / Email: " SMTP_USER
+  read -rsp "SMTP Password / App Password: " SMTP_PASS
+  echo ""
+  read -rp "SMTP From Address [${SMTP_USER:-noreply@${BASE_DOMAIN}}]: " INPUT_SMTP_FROM
+  SMTP_FROM="${INPUT_SMTP_FROM:-${SMTP_USER:-noreply@${BASE_DOMAIN}}}"
+fi
 
 ENV_FILE="${APP_DIR}/.env"
 if [[ ! -f "$ENV_FILE" ]]; then
@@ -193,6 +258,12 @@ set_env_var "SERVER_IP" "$SERVER_IP"
 set_env_var "BASE_DOMAIN" "$BASE_DOMAIN"
 set_env_var "CORS_ORIGIN" "http://${SERVER_IP}:4000"
 set_env_var "ALLOWED_ORIGIN" "http://${SERVER_IP}:4000"
+set_env_var "APP_MODE" "$APP_MODE"
+set_env_var "PERSONAL_MODE" "$PERSONAL_MODE_FLAG"
+set_env_var "SKIP_DEFAULT_USER_SEED" "true"
+set_env_var "DB_PATH" "$DB_FILE"
+set_env_var "DB_FILE" "$DB_FILE"
+set_env_var "SQLITE_DB_PATH" "$DB_FILE"
 set_env_var "ENABLE_CADDY" "true"
 set_env_var "CADDY_IN_DOCKER" "false"
 set_env_var "CADDY_CONF_DIR" "$CADDY_CONF_DIR"
@@ -202,6 +273,15 @@ set_env_var "DOCKER_NETWORK" "$DOCKER_NET"
 set_env_var "SQLITE_DATA_DIR" "$SQLITE_DIR"
 set_env_var "BACKUP_DIR" "$BACKUP_DIR"
 set_env_var "SERVICES_BACKUP_DIR" "$SERVICES_BACKUP_DIR"
+
+if [[ "$APP_MODE" == "multiuser" ]]; then
+  set_env_var "SMTP_HOST" "$SMTP_HOST"
+  set_env_var "SMTP_PORT" "$SMTP_PORT"
+  set_env_var "SMTP_SECURE" "$SMTP_SECURE"
+  set_env_var "SMTP_USER" "$SMTP_USER"
+  set_env_var "SMTP_PASS" "$SMTP_PASS"
+  set_env_var "SMTP_FROM" "$SMTP_FROM"
+fi
 
 # 8. Optional PostgreSQL container
 PG_ENABLED="no"
@@ -274,7 +354,87 @@ cd "$APP_DIR"
 npm install --omit=dev
 log_success "npm dependencies installed."
 
-# 11. Create and start systemd service (hostshell.service)
+# 11. Initialize hostshell.db & seed personal admin if personal mode selected
+PERSONAL_EMAIL="admin@hostshell.local"
+PERSONAL_PASS=""
+
+if [[ "$APP_MODE" == "personal" ]]; then
+  PERSONAL_PASS="$(node -e 'const c="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"; const r=require("crypto"); let s=""; for(let i=0;i<8;i++) s+=c[r.randomInt(0,c.length)]; console.log(s);')"
+  log_info "Initializing database '${DB_FILE}' and writing personal account '${PERSONAL_EMAIL}'..."
+
+  node - "$DB_FILE" "$PERSONAL_EMAIL" "$PERSONAL_PASS" <<'NODE_EOF'
+const fs = require('fs');
+const path = require('path');
+
+const [dbPath, email, plainPass] = process.argv.slice(2);
+fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+
+let Database;
+try {
+  Database = require('better-sqlite3');
+} catch {
+  console.error('better-sqlite3 is not installed in APP_DIR.');
+  process.exit(1);
+}
+
+const db = new Database(dbPath);
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT UNIQUE NOT NULL,
+    username TEXT UNIQUE,
+    full_name TEXT NOT NULL DEFAULT '',
+    surname TEXT NOT NULL DEFAULT '',
+    hash TEXT NOT NULL,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    otp_code_hash TEXT,
+    otp_expires_at TEXT,
+    otp_attempts INTEGER NOT NULL DEFAULT 0,
+    otp_last_sent_at TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique
+    ON users(LOWER(username)) WHERE username IS NOT NULL;
+`);
+
+let passwordHash;
+try {
+  const bcrypt = require('bcryptjs');
+  passwordHash = bcrypt.hashSync(plainPass, 10);
+} catch {
+  try {
+    const bcrypt = require('bcrypt');
+    passwordHash = bcrypt.hashSync(plainPass, 10);
+  } catch {
+    const crypto = require('crypto');
+    const salt = crypto.randomBytes(16).toString('hex');
+    passwordHash = `${salt}:${crypto.scryptSync(plainPass, salt, 64).toString('hex')}`;
+  }
+}
+
+const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(email);
+if (existing) {
+  db.prepare(`
+    UPDATE users
+    SET username = 'admin', full_name = 'admin', surname = 'admin', hash = ?, email_verified = 1
+    WHERE id = ?
+  `).run(passwordHash, existing.id);
+} else {
+  db.prepare(`
+    INSERT INTO users (email, username, full_name, surname, hash, email_verified)
+    VALUES (?, 'admin', 'admin', 'admin', ?, 1)
+  `).run(email, passwordHash);
+}
+db.close();
+NODE_EOF
+
+  log_success "Personal account written to ${DB_FILE}."
+fi
+
+# Re-apply /data ownership after DB creation so it matches CODE_OWNER:CODE_GROUP
+apply_data_ownership
+
+# 12. Create and start systemd service (hostshell.service)
 log_info "Configuring systemd service '${SERVICE_NAME}'..."
 cat <<EOF > "/etc/systemd/system/${SERVICE_NAME}"
 [Unit]
@@ -297,6 +457,7 @@ EOF
 
 systemctl daemon-reload
 systemctl enable --now "$SERVICE_NAME"
+apply_data_ownership
 log_success "Service '${SERVICE_NAME}' started successfully!"
 
 echo ""
@@ -305,14 +466,23 @@ echo -e "${GREEN}   HostShell Setup Completed Successfully ${NC}"
 echo -e "${GREEN}==========================================${NC}"
 echo "Dashboard URL    : http://${SERVER_IP}:4000"
 echo "Base Domain      : ${BASE_DOMAIN}"
+echo "App Mode         : ${APP_MODE}"
+echo "Database File    : ${DB_FILE} (owner: ${CODE_OWNER}:${CODE_GROUP})"
 echo "App Directory    : ${APP_DIR}"
 echo "Environment File : ${ENV_FILE}"
-echo "Static Assets    : ${STATIC_DIR}"
-echo "SQLite Volumes   : ${SQLITE_DIR}"
-echo "Backups (0700)   : ${BACKUP_DIR} & ${SERVICES_BACKUP_DIR}"
-echo "Docker Network   : ${DOCKER_NET}"
 echo "Service Status   : systemctl status hostshell"
 echo "Live Logs        : journalctl -u hostshell -f"
+
+if [[ "$APP_MODE" == "personal" ]]; then
+  echo ""
+  echo -e "${YELLOW}########################################################${NC}"
+  echo -e "${YELLOW}#          HOSTSHELL PERSONAL ACCOUNT CREDENTIALS       #${NC}"
+  echo -e "${YELLOW}########################################################${NC}"
+  echo -e "  ${BOLD}Name / Surname${NC} : admin admin"
+  echo -e "  ${BOLD}Email         ${NC} : ${PERSONAL_EMAIL}"
+  echo -e "  ${BOLD}Password      ${NC} : ${PERSONAL_PASS}"
+  echo -e "${YELLOW}########################################################${NC}"
+fi
 
 if [[ "$PG_ENABLED" == "yes" && -n "$PG_PASS" ]]; then
   echo ""

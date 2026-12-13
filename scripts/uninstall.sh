@@ -1,0 +1,486 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==========================================
+# HostShell - Automated Setup Script
+# Supported OS: Debian 12+ / Ubuntu 22.04+
+# ==========================================
+
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+YELLOW='\033[1;33m'
+RED='\033[0;31m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+log_info()    { echo -e "${BLUE}[INFO]${NC} $1"; }
+log_success() { echo -e "${GREEN}[OK]${NC} $1"; }
+log_warn()    { echo -e "${YELLOW}[WARN]${NC} $1"; }
+log_error()   { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
+
+if [[ "$EUID" -ne 0 ]]; then
+  log_error "This script must be run as root (use: sudo ./install.sh)"
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "$(basename "$SCRIPT_DIR")" == "scripts" && -f "${SCRIPT_DIR}/../package.json" ]]; then
+  APP_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+else
+  APP_DIR="$SCRIPT_DIR"
+fi
+
+# Detect the exact owner/group of the codebase (or SUDO_USER fallback)
+CODE_OWNER="$(stat -c '%U' "$APP_DIR" 2>/dev/null || echo "${SUDO_USER:-root}")"
+CODE_GROUP="$(stat -c '%G' "$APP_DIR" 2>/dev/null || id -gn "$CODE_OWNER" 2>/dev/null || echo "root")"
+if [[ "$CODE_OWNER" == "UNKNOWN" || -z "$CODE_OWNER" ]]; then
+  CODE_OWNER="${SUDO_USER:-root}"
+  CODE_GROUP="$(id -gn "$CODE_OWNER" 2>/dev/null || echo "root")"
+fi
+APP_USER="$CODE_OWNER"
+
+SERVICE_NAME="hostshell.service"
+DATA_DIR="${APP_DIR}/data"
+DB_FILE="${DATA_DIR}/hostshell.db"
+VAR_LIB_DIR="/var/lib/hostshell"
+SQLITE_DIR="${VAR_LIB_DIR}/service-dbs"
+BACKUP_DIR="${VAR_LIB_DIR}/backups"
+SERVICES_BACKUP_DIR="${VAR_LIB_DIR}/services-backups"
+STATIC_DIR="${VAR_LIB_DIR}/static"
+BUILDS_DIR="${APP_DIR}/builds"
+CADDY_CONF_DIR="/etc/caddy/conf.d"
+DOCKER_NET="hostshell-net"
+
+echo -e "${GREEN}"
+echo "=========================================="
+echo "         HostShell Setup Wizard           "
+echo "=========================================="
+echo -e "${NC}"
+
+# 1. Base system packages
+log_info "Installing base system packages..."
+apt-get update -y
+apt-get install -y \
+  curl git ca-certificates gnupg lsb-release \
+  build-essential python3 sqlite3 openssl gzip
+
+# 2. Node.js (skip if already installed with v18+)
+if ! command -v node >/dev/null 2>&1 || [[ "$(node -v | cut -d'v' -f2 | cut -d'.' -f1)" -lt 18 ]]; then
+  log_info "Installing Node.js 22 LTS..."
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+  apt-get install -y nodejs
+  log_success "Node.js $(node -v) installed."
+else
+  log_success "Node.js $(node -v) is already installed."
+fi
+
+# 3. Docker Engine (skip install if already present)
+if ! command -v docker >/dev/null 2>&1; then
+  log_info "Installing Docker Engine..."
+  curl -fsSL https://get.docker.com | sh
+  if [[ "$APP_USER" != "root" ]]; then
+    usermod -aG docker "$APP_USER"
+  fi
+  log_success "Docker Engine installed."
+else
+  if [[ "$APP_USER" != "root" ]]; then
+    usermod -aG docker "$APP_USER" || true
+  fi
+  log_success "Docker Engine is already installed."
+fi
+systemctl enable --now docker
+
+# 4. Caddy Reverse Proxy (skip install if already present)
+if ! command -v caddy >/dev/null 2>&1; then
+  log_info "Installing Caddy..."
+  apt-get install -y debian-keyring debian-archive-keyring apt-transport-https
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
+  apt-get update -y
+  apt-get install -y caddy
+  log_success "Caddy installed."
+else
+  log_success "Caddy is already installed."
+fi
+
+mkdir -p "$CADDY_CONF_DIR"
+if [[ -f /etc/caddy/Caddyfile ]]; then
+  if ! grep -qE "import[[:space:]]+${CADDY_CONF_DIR}/\*\.conf" /etc/caddy/Caddyfile; then
+    log_info "Adding dynamic site import to /etc/caddy/Caddyfile..."
+    echo -e "\nimport ${CADDY_CONF_DIR}/*.conf" >> /etc/caddy/Caddyfile
+  fi
+fi
+systemctl enable --now caddy
+if systemctl is-active --quiet caddy; then
+  systemctl reload caddy
+fi
+
+# 5. HostShell directories & permissions
+log_info "Creating HostShell data, build, static, and backup directories..."
+mkdir -p "$DATA_DIR" "$SQLITE_DIR" "$BACKUP_DIR" "$SERVICES_BACKUP_DIR" "$BUILDS_DIR" "$STATIC_DIR"
+chown -R root:root "$VAR_LIB_DIR"
+chmod 755 "$VAR_LIB_DIR" "$SQLITE_DIR" "$BUILDS_DIR" "$STATIC_DIR"
+chmod 700 "$BACKUP_DIR" "$SERVICES_BACKUP_DIR"
+
+# Keep /data owned by the same user:group as the codebase
+chown -R "${CODE_OWNER}:${CODE_GROUP}" "$DATA_DIR"
+chmod 755 "$DATA_DIR"
+log_success "Directories created (${DATA_DIR} owned by ${CODE_OWNER}:${CODE_GROUP})."
+
+# 6. Dedicated Docker network
+if ! docker network inspect "$DOCKER_NET" >/dev/null 2>&1; then
+  log_info "Creating Docker network '${DOCKER_NET}'..."
+  docker network create "$DOCKER_NET"
+  log_success "Network '${DOCKER_NET}' created."
+else
+  log_success "Network '${DOCKER_NET}' already exists."
+fi
+
+# 7. Server IP, Mode (Personal / Multi-User) & .env configuration
+DETECTED_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+echo ""
+read -rp "Enter Server IP [${DETECTED_IP:-127.0.0.1}]: " INPUT_IP
+SERVER_IP="${INPUT_IP:-${DETECTED_IP:-127.0.0.1}}"
+
+read -rp "Enter Base Domain [${SERVER_IP}.nip.io]: " INPUT_DOMAIN
+BASE_DOMAIN="${INPUT_DOMAIN:-${SERVER_IP}.nip.io}"
+
+echo ""
+echo "Select HostShell mode:"
+echo "  1) personal  - Single personal admin account (admin@hostshell.local), no OTP needed"
+echo "  2) multiuser - Multi-user registration with SMTP OTP verification"
+read -rp "Choose mode [1=personal / 2=multiuser] (default: 1): " MODE_CHOICE
+
+case "${MODE_CHOICE:-1}" in
+  2|multiuser|MULTIUSER|multi-user|MULTI-USER)
+    APP_MODE="multiuser"
+    PERSONAL_MODE_FLAG="false"
+    ;;
+  *)
+    APP_MODE="personal"
+    PERSONAL_MODE_FLAG="true"
+    ;;
+esac
+
+SMTP_HOST=""
+SMTP_PORT=""
+SMTP_SECURE="false"
+SMTP_USER=""
+SMTP_PASS=""
+SMTP_FROM=""
+
+if [[ "$APP_MODE" == "multiuser" ]]; then
+  echo ""
+  log_info "Configure SMTP settings for OTP email verification:"
+  read -rp "SMTP Host (e.g. smtp.gmail.com): " SMTP_HOST
+  read -rp "SMTP Port [587]: " INPUT_SMTP_PORT
+  SMTP_PORT="${INPUT_SMTP_PORT:-587}"
+  read -rp "SMTP Secure / SSL-TLS on 465? (true/false) [false]: " INPUT_SMTP_SEC
+  SMTP_SECURE="${INPUT_SMTP_SEC:-false}"
+  read -rp "SMTP Username / Email: " SMTP_USER
+  read -rsp "SMTP Password / App Password: " SMTP_PASS
+  echo ""
+  read -rp "SMTP From Address [${SMTP_USER:-noreply@${BASE_DOMAIN}}]: " INPUT_SMTP_FROM
+  SMTP_FROM="${INPUT_SMTP_FROM:-${SMTP_USER:-noreply@${BASE_DOMAIN}}}"
+fi
+
+ENV_FILE="${APP_DIR}/.env"
+if [[ ! -f "$ENV_FILE" ]]; then
+  if [[ -f "${APP_DIR}/.env.example" ]]; then
+    cp "${APP_DIR}/.env.example" "$ENV_FILE"
+    log_success "Created .env from .env.example."
+  else
+    touch "$ENV_FILE"
+    log_warn ".env.example not found; created a fresh .env file."
+  fi
+fi
+chown root:root "$ENV_FILE"
+chmod 600 "$ENV_FILE"
+
+get_env_var() {
+  local key="$1"
+  if [[ ! -f "$ENV_FILE" ]]; then
+    echo ""
+    return
+  fi
+  grep -E "^${key}=" "$ENV_FILE" | tail -n 1 | cut -d'=' -f2- | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^["'\'']//' -e 's/["'\'']$//'
+}
+
+is_missing_or_placeholder() {
+  local val="$1"
+  [[ -z "$val" || "$val" =~ ^(change_me|changeme|your_|replace_|example|placeholder|secret) ]]
+}
+
+set_env_var() {
+  local key="$1"
+  local val="$2"
+  if grep -qE "^#?\s*${key}=" "$ENV_FILE"; then
+    sed -i "s|^#\?\s*${key}=.*|${key}=${val}|" "$ENV_FILE"
+  else
+    echo "${key}=${val}" >> "$ENV_FILE"
+  fi
+}
+
+EXISTING_ADMIN_KEY="$(get_env_var "ADMIN_API_KEY")"
+if is_missing_or_placeholder "$EXISTING_ADMIN_KEY"; then
+  set_env_var "ADMIN_API_KEY" "$(openssl rand -hex 32)"
+  log_success "Generated new ADMIN_API_KEY."
+else
+  log_info "Preserving existing ADMIN_API_KEY in .env."
+fi
+
+EXISTING_OTP_SECRET="$(get_env_var "OTP_SECRET")"
+if is_missing_or_placeholder "$EXISTING_OTP_SECRET"; then
+  set_env_var "OTP_SECRET" "$(openssl rand -hex 32)"
+  log_success "Generated new OTP_SECRET."
+else
+  log_info "Preserving existing OTP_SECRET in .env."
+fi
+
+set_env_var "NODE_ENV" "production"
+set_env_var "PORT" "4000"
+set_env_var "HOST" "0.0.0.0"
+set_env_var "SERVER_IP" "$SERVER_IP"
+set_env_var "BASE_DOMAIN" "$BASE_DOMAIN"
+set_env_var "CORS_ORIGIN" "http://${SERVER_IP}:4000"
+set_env_var "ALLOWED_ORIGIN" "http://${SERVER_IP}:4000"
+set_env_var "APP_MODE" "$APP_MODE"
+set_env_var "PERSONAL_MODE" "$PERSONAL_MODE_FLAG"
+set_env_var "SKIP_DEFAULT_USER_SEED" "true"
+set_env_var "DB_PATH" "$DB_FILE"
+set_env_var "DB_FILE" "$DB_FILE"
+set_env_var "SQLITE_DB_PATH" "$DB_FILE"
+set_env_var "ENABLE_CADDY" "true"
+set_env_var "CADDY_IN_DOCKER" "false"
+set_env_var "CADDY_CONF_DIR" "$CADDY_CONF_DIR"
+set_env_var "BUILDS_DIR" "$BUILDS_DIR"
+set_env_var "STATIC_DIR" "$STATIC_DIR"
+set_env_var "DOCKER_NETWORK" "$DOCKER_NET"
+set_env_var "SQLITE_DATA_DIR" "$SQLITE_DIR"
+set_env_var "BACKUP_DIR" "$BACKUP_DIR"
+set_env_var "SERVICES_BACKUP_DIR" "$SERVICES_BACKUP_DIR"
+
+if [[ "$APP_MODE" == "multiuser" ]]; then
+  set_env_var "SMTP_HOST" "$SMTP_HOST"
+  set_env_var "SMTP_PORT" "$SMTP_PORT"
+  set_env_var "SMTP_SECURE" "$SMTP_SECURE"
+  set_env_var "SMTP_USER" "$SMTP_USER"
+  set_env_var "SMTP_PASS" "$SMTP_PASS"
+  set_env_var "SMTP_FROM" "$SMTP_FROM"
+fi
+
+# 8. Optional PostgreSQL container
+PG_ENABLED="no"
+PG_PASS=""
+echo ""
+read -rp "Do you want to install and configure PostgreSQL in a container? (y/n): " INSTALL_PG
+if [[ "$INSTALL_PG" =~ ^[Yy]$ ]]; then
+  PG_ENABLED="yes"
+  if docker ps -a --format '{{.Names}}' | grep -q '^hostshell-postgres$'; then
+    log_warn "Container 'hostshell-postgres' already exists. Starting it..."
+    docker start hostshell-postgres >/dev/null
+  else
+    PG_PASS="$(openssl rand -hex 24)"
+    log_info "Starting 'hostshell-postgres' container..."
+    docker volume create hostshell-pg-data >/dev/null
+    docker run -d \
+      --name hostshell-postgres \
+      --network "$DOCKER_NET" \
+      --restart unless-stopped \
+      -e POSTGRES_USER=postgres \
+      -e POSTGRES_PASSWORD="$PG_PASS" \
+      -v hostshell-pg-data:/var/lib/postgresql/data \
+      postgres:16-alpine >/dev/null
+
+    set_env_var "POSTGRES_CONTAINER" "hostshell-postgres"
+    set_env_var "POSTGRES_HOST" "hostshell-postgres"
+    set_env_var "POSTGRES_PORT" "5432"
+    set_env_var "POSTGRES_ADMIN_USER" "postgres"
+    set_env_var "POSTGRES_ADMIN_PASSWORD" "$PG_PASS"
+    log_success "PostgreSQL installed and attached to '${DOCKER_NET}'."
+  fi
+fi
+
+# 9. Optional MySQL container
+MYSQL_ENABLED="no"
+MYSQL_PASS=""
+echo ""
+read -rp "Do you want to install and configure MySQL in a container? (y/n): " INSTALL_MYSQL
+if [[ "$INSTALL_MYSQL" =~ ^[Yy]$ ]]; then
+  MYSQL_ENABLED="yes"
+  if docker ps -a --format '{{.Names}}' | grep -q '^hostshell-mysql$'; then
+    log_warn "Container 'hostshell-mysql' already exists. Starting it..."
+    docker start hostshell-mysql >/dev/null
+  else
+    MYSQL_PASS="$(openssl rand -hex 24)"
+    log_info "Starting 'hostshell-mysql' container..."
+    docker volume create hostshell-mysql-data >/dev/null
+    docker run -d \
+      --name hostshell-mysql \
+      --network "$DOCKER_NET" \
+      --restart unless-stopped \
+      -e MYSQL_ROOT_PASSWORD="$MYSQL_PASS" \
+      -v hostshell-mysql-data:/var/lib/mysql \
+      mysql:8.0 >/dev/null
+
+    set_env_var "MYSQL_CONTAINER" "hostshell-mysql"
+    set_env_var "MYSQL_HOST" "hostshell-mysql"
+    set_env_var "MYSQL_PORT" "3306"
+    set_env_var "MYSQL_ADMIN_USER" "root"
+    set_env_var "MYSQL_ADMIN_PASSWORD" "$MYSQL_PASS"
+    log_success "MySQL installed and attached to '${DOCKER_NET}'."
+  fi
+fi
+
+chmod 600 "$ENV_FILE"
+
+# 10. Install Node.js dependencies
+log_info "Installing npm dependencies in ${APP_DIR}..."
+cd "$APP_DIR"
+npm install --omit=dev
+log_success "npm dependencies installed."
+
+# 11. Initialize hostshell.db & seed personal admin if personal mode selected
+PERSONAL_EMAIL="admin@hostshell.local"
+PERSONAL_PASS=""
+
+if [[ "$APP_MODE" == "personal" ]]; then
+  PERSONAL_PASS="$(node -e 'const c="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"; const r=require("crypto"); let s=""; for(let i=0;i<8;i++) s+=c[r.randomInt(0,c.length)]; console.log(s);')"
+  log_info "Initializing database '${DB_FILE}' and writing personal account '${PERSONAL_EMAIL}'..."
+
+  node - "$DB_FILE" "$PERSONAL_EMAIL" "$PERSONAL_PASS" <<'NODE_EOF'
+const fs = require('fs');
+const path = require('path');
+
+const [dbPath, email, plainPass] = process.argv.slice(2);
+fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+
+let Database;
+try {
+  Database = require('better-sqlite3');
+} catch {
+  console.error('better-sqlite3 is not installed in APP_DIR.');
+  process.exit(1);
+}
+
+const db = new Database(dbPath);
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT UNIQUE NOT NULL,
+    username TEXT UNIQUE,
+    full_name TEXT NOT NULL DEFAULT '',
+    surname TEXT NOT NULL DEFAULT '',
+    hash TEXT NOT NULL,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    otp_code_hash TEXT,
+    otp_expires_at TEXT,
+    otp_attempts INTEGER NOT NULL DEFAULT 0,
+    otp_last_sent_at TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique
+    ON users(LOWER(username)) WHERE username IS NOT NULL;
+`);
+
+let passwordHash;
+try {
+  const bcrypt = require('bcryptjs');
+  passwordHash = bcrypt.hashSync(plainPass, 10);
+} catch {
+  try {
+    const bcrypt = require('bcrypt');
+    passwordHash = bcrypt.hashSync(plainPass, 10);
+  } catch {
+    const crypto = require('crypto');
+    const salt = crypto.randomBytes(16).toString('hex');
+    passwordHash = `${salt}:${crypto.scryptSync(plainPass, salt, 64).toString('hex')}`;
+  }
+}
+
+const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(email);
+if (existing) {
+  db.prepare(`
+    UPDATE users
+    SET username = 'admin', full_name = 'admin', surname = 'admin', hash = ?, email_verified = 1
+    WHERE id = ?
+  `).run(passwordHash, existing.id);
+} else {
+  db.prepare(`
+    INSERT INTO users (email, username, full_name, surname, hash, email_verified)
+    VALUES (?, 'admin', 'admin', 'admin', ?, 1)
+  `).run(email, passwordHash);
+}
+db.close();
+NODE_EOF
+
+  log_success "Personal account written to ${DB_FILE}."
+fi
+
+# Ensure /data and everything inside match the codebase owner:group
+chown -R "${CODE_OWNER}:${CODE_GROUP}" "$DATA_DIR"
+chmod 755 "$DATA_DIR"
+if [[ -f "$DB_FILE" ]]; then
+  chmod 664 "$DB_FILE"
+fi
+
+# 12. Create and start systemd service (hostshell.service)
+log_info "Configuring systemd service '${SERVICE_NAME}'..."
+cat <<EOF > "/etc/systemd/system/${SERVICE_NAME}"
+[Unit]
+Description=HostShell Self-Hosted PaaS
+After=network.target docker.service caddy.service
+Requires=docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=${APP_DIR}
+EnvironmentFile=${ENV_FILE}
+ExecStart=$(command -v node) ${APP_DIR}/server.js
+Restart=always
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now "$SERVICE_NAME"
+log_success "Service '${SERVICE_NAME}' started successfully!"
+
+echo ""
+echo -e "${GREEN}==========================================${NC}"
+echo -e "${GREEN}   HostShell Setup Completed Successfully ${NC}"
+echo -e "${GREEN}==========================================${NC}"
+echo "Dashboard URL    : http://${SERVER_IP}:4000"
+echo "Base Domain      : ${BASE_DOMAIN}"
+echo "App Mode         : ${APP_MODE}"
+echo "Database File    : ${DB_FILE} (owner: ${CODE_OWNER}:${CODE_GROUP})"
+echo "App Directory    : ${APP_DIR}"
+echo "Environment File : ${ENV_FILE}"
+echo "Service Status   : systemctl status hostshell"
+echo "Live Logs        : journalctl -u hostshell -f"
+
+if [[ "$APP_MODE" == "personal" ]]; then
+  echo ""
+  echo -e "${YELLOW}########################################################${NC}"
+  echo -e "${YELLOW}#          HOSTSHELL PERSONAL ACCOUNT CREDENTIALS       #${NC}"
+  echo -e "${YELLOW}########################################################${NC}"
+  echo -e "  ${BOLD}Name / Surname${NC} : admin admin"
+  echo -e "  ${BOLD}Email         ${NC} : ${PERSONAL_EMAIL}"
+  echo -e "  ${BOLD}Password      ${NC} : ${PERSONAL_PASS}"
+  echo -e "${YELLOW}########################################################${NC}"
+fi
+
+if [[ "$PG_ENABLED" == "yes" && -n "$PG_PASS" ]]; then
+  echo ""
+  echo -e "${YELLOW}[PostgreSQL Credentials - saved to .env]${NC}"
+  echo "  Container/Host: hostshell-postgres | Port: 5432 | User: postgres | Pass: ${PG_PASS}"
+fi
+
+if [[ "$MYSQL_ENABLED" == "yes" && -n "$MYSQL_PASS" ]]; then
+  echo ""
+  echo -e "${YELLOW}[MySQL Credentials - saved to .env]${NC}"
+  echo "  Container/Host: hostshell-mysql | Port: 3306 | User: root | Pass: ${MYSQL_PASS}"
+fi
+echo ""
