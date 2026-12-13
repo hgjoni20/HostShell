@@ -293,7 +293,7 @@ export async function performLogout() {
 
 async function enterWorkspace(user) {
     state.currentUser = user;
-    userEmailLabel.textContent = user.username ? `${user.username} (${user.email})` : user.email;
+    userEmailLabel.textContent = user.fullName || user.username || 'Account';
 
     userAccountBar.classList.remove('hidden');
     engineStatusPill.classList.remove('hidden');
