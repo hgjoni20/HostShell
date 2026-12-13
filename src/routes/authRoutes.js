@@ -1,7 +1,17 @@
 const express = require('express');
 const router = express.Router();
 const { createRateLimit } = require('../middlewares/rateLimit');
-const { register, verifyEmail, resendCode, login, logout, me, deleteAccount } = require('../controllers/authController');
+const {
+    register,
+    verifyEmail,
+    resendCode,
+    login,
+    logout,
+    me,
+    checkUsername,
+    updateProfile,
+    deleteAccount
+} = require('../controllers/authController');
 
 const authRateLimit = createRateLimit(15, 15 * 60 * 1000, {
     message: 'Too many authentication attempts. Please wait a few minutes.'
@@ -16,6 +26,8 @@ router.post('/resend-code', otpRateLimit, resendCode);
 router.post('/login', authRateLimit, login);
 router.post('/logout', logout);
 router.get('/me', me);
+router.get('/check-username', authRateLimit, checkUsername);
+router.patch('/profile', authRateLimit, updateProfile);
 router.delete('/account', authRateLimit, deleteAccount);
 
 module.exports = router;

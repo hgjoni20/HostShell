@@ -31,6 +31,9 @@ db.exec(`
     CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         email TEXT UNIQUE NOT NULL,
+        username TEXT UNIQUE,
+        full_name TEXT NOT NULL DEFAULT '',
+        surname TEXT NOT NULL DEFAULT '',
         hash TEXT NOT NULL,
         email_verified INTEGER NOT NULL DEFAULT 0,
         otp_code_hash TEXT,
@@ -111,7 +114,6 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_project_drafts_updated_at ON project_drafts(updated_at);
 `);
 
-// Safe migration to allow host_port (and container_port) to be NULL for static sites
 const hostPortCol = db.prepare('PRAGMA table_info(projects)').all().find((c) => c.name === 'host_port');
 if (hostPortCol && hostPortCol.notnull === 1) {
     db.pragma('foreign_keys = OFF');
@@ -187,8 +189,16 @@ if (!draftCols.includes('seed_original_name')) {
     db.exec('ALTER TABLE db_drafts ADD COLUMN seed_original_name TEXT');
 }
 
-// Safe migration for existing users table
 const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userCols.includes('username')) {
+    db.exec('ALTER TABLE users ADD COLUMN username TEXT');
+}
+if (!userCols.includes('full_name')) {
+    db.exec("ALTER TABLE users ADD COLUMN full_name TEXT NOT NULL DEFAULT ''");
+}
+if (!userCols.includes('surname')) {
+    db.exec("ALTER TABLE users ADD COLUMN surname TEXT NOT NULL DEFAULT ''");
+}
 if (!userCols.includes('email_verified')) {
     db.exec('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1');
 }
@@ -205,7 +215,8 @@ if (!userCols.includes('otp_last_sent_at')) {
     db.exec('ALTER TABLE users ADD COLUMN otp_last_sent_at TEXT');
 }
 
-// Keep locked legacy row only to satisfy existing FKs
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(LOWER(username)) WHERE username IS NOT NULL');
+
 db.prepare(`
     INSERT OR IGNORE INTO users (id, email, hash, email_verified)
     VALUES (1, 'admin@minipaas.local', '!LOCKED_LEGACY_ACCOUNT', 1)

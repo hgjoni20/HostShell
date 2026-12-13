@@ -58,6 +58,10 @@ export function populateSettingsForm(srv) {
 
     if (dom.editPreDeployCommand) dom.editPreDeployCommand.value = srv.deploy?.preDeployCommand || srv.pre_deploy_command || '';
     if (dom.editStartCommand) dom.editStartCommand.value = srv.deploy?.startCommand || srv.start_command || '';
+    const healthCheckInput = dom.editHealthCheckPath || document.getElementById('editHealthCheckPath');
+    if (healthCheckInput) {
+        healthCheckInput.value = srv.deploy?.healthCheckPath || srv.health_check_path || '/';
+    }
     if (dom.editInternalPort) dom.editInternalPort.value = srv.networking?.internalPort || srv.internal_port || 3000;
     if (dom.editCustomDomain) dom.editCustomDomain.value = srv.networking?.customDomain || srv.custom_domain || '';
 
@@ -249,10 +253,17 @@ export function bindSettingsEvents() {
     });
 
     dom.saveDeploySettingsBtn?.addEventListener('click', () => {
+        const healthCheckVal = (
+            dom.editHealthCheckPath?.value ||
+            document.getElementById('editHealthCheckPath')?.value ||
+            '/'
+        ).trim() || '/';
+
         saveProjectPatch({
             deploy: {
                 preDeployCommand: dom.editPreDeployCommand.value.trim(),
-                startCommand: dom.editStartCommand.value.trim()
+                startCommand: dom.editStartCommand.value.trim(),
+                healthCheckPath: healthCheckVal
             },
             networking: {
                 internalPort: Number(dom.editInternalPort.value) || 3000,

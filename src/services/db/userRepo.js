@@ -1,6 +1,5 @@
 const { db } = require('./connection');
 
-// --- Users & OTP ---
 function createUnverifiedUser(email, passwordHash, otpCodeHash, otpExpiresAtIso, sentAtIso) {
     const stmt = db.prepare(`
         INSERT INTO users (
@@ -12,13 +11,16 @@ function createUnverifiedUser(email, passwordHash, otpCodeHash, otpExpiresAtIso,
     return {
         id: info.lastInsertRowid,
         email,
+        username: null,
+        full_name: '',
+        surname: '',
         email_verified: 0
     };
 }
 
 function getUserByEmail(email) {
     return db.prepare(`
-        SELECT id, email, hash, email_verified,
+        SELECT id, email, username, full_name, surname, hash, email_verified,
                otp_code_hash, otp_expires_at, otp_attempts, otp_last_sent_at,
                created_at
         FROM users
@@ -26,8 +28,53 @@ function getUserByEmail(email) {
     `).get(email);
 }
 
+function getUserByUsername(username) {
+    const normalized = String(username || '').trim().toLowerCase();
+    if (!normalized) return null;
+    return db.prepare(`
+        SELECT id, email, username, full_name, surname, hash, email_verified,
+               otp_code_hash, otp_expires_at, otp_attempts, otp_last_sent_at,
+               created_at
+        FROM users
+        WHERE LOWER(username) = ?
+    `).get(normalized);
+}
+
+function getUserByEmailOrUsername(identifier) {
+    const trimmed = String(identifier || '').trim().toLowerCase();
+    if (!trimmed) return null;
+    if (trimmed.includes('@')) {
+        return getUserByEmail(trimmed);
+    }
+    return getUserByUsername(trimmed) || getUserByEmail(trimmed);
+}
+
+function isUsernameTaken(username, excludeUserId = null) {
+    const normalized = String(username || '').trim().toLowerCase();
+    if (!normalized) return false;
+    const row = excludeUserId
+        ? db.prepare('SELECT id FROM users WHERE LOWER(username) = ? AND id != ?').get(normalized, excludeUserId)
+        : db.prepare('SELECT id FROM users WHERE LOWER(username) = ?').get(normalized);
+    return Boolean(row);
+}
+
 function getUserById(id) {
-    return db.prepare('SELECT id, email, email_verified, created_at FROM users WHERE id = ?').get(id);
+    return db.prepare(`
+        SELECT id, email, username, full_name, surname, email_verified, created_at
+        FROM users
+        WHERE id = ?
+    `).get(id);
+}
+
+function updateUserProfile(userId, { fullName, surname, username }) {
+    db.prepare(`
+        UPDATE users
+        SET full_name = ?,
+            surname = ?,
+            username = ?
+        WHERE id = ?
+    `).run(fullName, surname, username || null, userId);
+    return getUserById(userId);
 }
 
 function setUserOtp(userId, otpCodeHash, otpExpiresAtIso, sentAtIso) {
@@ -68,7 +115,8 @@ function insertSession(tokenHash, userId, expiresAtIso) {
 
 function findActiveSession(tokenHash) {
     return db.prepare(`
-        SELECT s.token_hash, s.expires_at, u.id AS user_id, u.email, u.email_verified
+        SELECT s.token_hash, s.expires_at,
+               u.id AS user_id, u.email, u.username, u.full_name, u.surname, u.email_verified
         FROM sessions s
         INNER JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ? AND s.expires_at > ? AND u.email_verified = 1
@@ -86,7 +134,11 @@ function purgeExpiredSessions() {
 module.exports = {
     createUnverifiedUser,
     getUserByEmail,
+    getUserByUsername,
+    getUserByEmailOrUsername,
+    isUsernameTaken,
     getUserById,
+    updateUserProfile,
     setUserOtp,
     incrementUserOtpAttempts,
     markUserEmailVerified,

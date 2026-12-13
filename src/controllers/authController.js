@@ -1,9 +1,14 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const {
     db,
     createUnverifiedUser,
     getUserByEmail,
+    getUserByEmailOrUsername,
+    isUsernameTaken,
+    getUserById,
+    updateUserProfile,
     setUserOtp,
     incrementUserOtpAttempts,
     markUserEmailVerified
@@ -31,9 +36,43 @@ const { activeDeploys } = require('../services/deployPipelineService');
 const { DB_SEED_STAGING_DIR } = require('../services/dbProvisionService');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{1,28}[a-z0-9]$/;
 
 function normalizeEmail(raw) {
     return String(raw || '').trim().toLowerCase();
+}
+
+function normalizeNamePart(raw) {
+    return String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+}
+
+function normalizeUsername(raw) {
+    return String(raw || '').trim().toLowerCase();
+}
+
+function suggestUsernameFromName(fullName, surname) {
+    const base = `${fullName}.${surname}`
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '.')
+        .replace(/^\.+|\.+$/g, '')
+        .slice(0, 22);
+    const stem = base.length >= 2 ? base : 'user';
+    const suffix = crypto.randomBytes(2).toString('hex');
+    return `${stem}.${suffix}`.slice(0, 30);
+}
+
+function formatUserPayload(user) {
+    if (!user) return null;
+    return {
+        id: user.id,
+        email: user.email,
+        username: user.username || null,
+        fullName: user.full_name || '',
+        surname: user.surname || '',
+        needsProfileSetup: !user.username || !user.full_name || !user.surname
+    };
 }
 
 function getSecondsSince(isoString) {
@@ -176,9 +215,10 @@ async function verifyEmail(req, res, next) {
         const { rawToken } = createSession(user.id);
         res.setHeader('Set-Cookie', buildSessionCookie(rawToken, req));
 
+        const updatedUser = getUserById(user.id) || user;
         return res.json({
             success: true,
-            user: { id: user.id, email: user.email }
+            user: formatUserPayload(updatedUser)
         });
     } catch (err) {
         next(err);
@@ -229,26 +269,26 @@ async function resendCode(req, res, next) {
 
 async function login(req, res, next) {
     try {
-        const email = normalizeEmail(req.body?.email);
+        const rawIdentifier = String(req.body?.identifier ?? req.body?.email ?? req.body?.username ?? '').trim();
         const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-        if (!email || !password || password.length > 128) {
-            return res.status(400).json({ success: false, error: 'Email and password are required.' });
+        if (!rawIdentifier || !password || password.length > 128) {
+            return res.status(400).json({ success: false, error: 'Email or username and password are required.' });
         }
 
-        const user = getUserByEmail(email);
+        const user = getUserByEmailOrUsername(rawIdentifier);
         if (!user || !(await verifyPassword(password, user.hash))) {
-            return res.status(401).json({ success: false, error: 'Invalid email or password.' });
+            return res.status(401).json({ success: false, error: 'Invalid credentials.' });
         }
 
         if (user.email_verified !== 1) {
             if (getSecondsSince(user.otp_last_sent_at) >= OTP_RESEND_COOLDOWN_SECONDS) {
                 const code = generateSixDigitCode();
-                const codeHash = hashOtpCode(email, code);
+                const codeHash = hashOtpCode(user.email, code);
                 const expiresAt = getOtpExpiryIso();
                 const sentAt = new Date().toISOString();
                 setUserOtp(user.id, codeHash, expiresAt, sentAt);
-                await sendVerificationCodeEmail(email, code);
+                await sendVerificationCodeEmail(user.email, code);
             }
 
             return res.status(403).json({
@@ -264,7 +304,7 @@ async function login(req, res, next) {
 
         return res.json({
             success: true,
-            user: { id: user.id, email: user.email }
+            user: formatUserPayload(user)
         });
     } catch (err) {
         next(err);
@@ -281,11 +321,103 @@ function logout(req, res) {
 
 function me(req, res) {
     const cookies = parseCookies(req.headers.cookie);
-    const user = resolveSessionUser(cookies[SESSION_COOKIE_NAME]);
-    if (!user) {
+    const sessionUser = resolveSessionUser(cookies[SESSION_COOKIE_NAME]);
+    if (!sessionUser) {
         return res.status(401).json({ success: false, authenticated: false });
     }
-    return res.json({ success: true, authenticated: true, user });
+    const dbUser = getUserById(sessionUser.id) || sessionUser;
+    return res.json({ success: true, authenticated: true, user: formatUserPayload(dbUser) });
+}
+
+function checkUsername(req, res) {
+    const cookies = parseCookies(req.headers.cookie);
+    const sessionUser = resolveSessionUser(cookies[SESSION_COOKIE_NAME]);
+    const username = normalizeUsername(req.query?.username);
+
+    if (!USERNAME_REGEX.test(username)) {
+        return res.status(400).json({
+            success: false,
+            available: false,
+            error: 'Use 3–30 lowercase letters, digits, dots, underscores, or hyphens.'
+        });
+    }
+
+    const taken = isUsernameTaken(username, sessionUser?.id || null);
+    return res.json({
+        success: true,
+        username,
+        available: !taken,
+        reason: taken ? `Username "${username}" is already taken.` : null
+    });
+}
+
+function updateProfile(req, res, next) {
+    try {
+        const cookies = parseCookies(req.headers.cookie);
+        const sessionUser = resolveSessionUser(cookies[SESSION_COOKIE_NAME]);
+        if (!sessionUser) {
+            return res.status(401).json({ success: false, error: 'Authentication required.' });
+        }
+
+        const currentUser = getUserById(sessionUser.id);
+        if (!currentUser) {
+            return res.status(404).json({ success: false, error: 'Account not found.' });
+        }
+
+        const fullName = req.body?.fullName !== undefined
+            ? normalizeNamePart(req.body.fullName)
+            : normalizeNamePart(currentUser.full_name);
+        const surname = req.body?.surname !== undefined
+            ? normalizeNamePart(req.body.surname)
+            : normalizeNamePart(currentUser.surname);
+
+        if (!fullName || !surname) {
+            return res.status(400).json({
+                success: false,
+                error: 'Both name and surname are required.'
+            });
+        }
+
+        let username = req.body?.username !== undefined
+            ? normalizeUsername(req.body.username)
+            : normalizeUsername(currentUser.username);
+
+        if (!username) {
+            username = suggestUsernameFromName(fullName, surname);
+            while (isUsernameTaken(username, currentUser.id)) {
+                username = suggestUsernameFromName(fullName, surname);
+            }
+        }
+
+        if (!USERNAME_REGEX.test(username)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Username must be 3–30 chars (lowercase letters, digits, ".", "_", "-") and start/end with alphanumeric.'
+            });
+        }
+
+        if (isUsernameTaken(username, currentUser.id)) {
+            return res.status(409).json({
+                success: false,
+                error: `Username "${username}" is already in use.`
+            });
+        }
+
+        const updated = updateUserProfile(currentUser.id, { fullName, surname, username });
+        return res.json({
+            success: true,
+            message: 'Profile updated successfully.',
+            user: formatUserPayload(updated)
+        });
+    } catch (err) {
+        if (String(err?.message || '').includes('UNIQUE')) {
+            return res.status(409).json({
+                success: false,
+                error: 'Username is already in use.'
+            });
+        }
+        next(err);
+    }
 }
 
 async function deleteAccount(req, res, next) {
@@ -386,4 +518,14 @@ async function deleteAccount(req, res, next) {
     }
 }
 
-module.exports = { register, verifyEmail, resendCode, login, logout, me, deleteAccount };
+module.exports = {
+    register,
+    verifyEmail,
+    resendCode,
+    login,
+    logout,
+    me,
+    checkUsername,
+    updateProfile,
+    deleteAccount
+};
