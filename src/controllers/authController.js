@@ -420,6 +420,54 @@ function updateProfile(req, res, next) {
     }
 }
 
+async function changePassword(req, res, next) {
+    try {
+        const cookies = parseCookies(req.headers.cookie);
+        const sessionUser = resolveSessionUser(cookies[SESSION_COOKIE_NAME]);
+        if (!sessionUser) {
+            return res.status(401).json({ success: false, error: 'Authentication required.' });
+        }
+
+        const user = getUserByEmail(sessionUser.email);
+        if (!user || user.id !== sessionUser.id) {
+            return res.status(404).json({ success: false, error: 'Account not found.' });
+        }
+
+        const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+        const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+        if (!currentPassword) {
+            return res.status(400).json({ success: false, error: 'Current password is required.' });
+        }
+        if (newPassword.length < 8 || newPassword.length > 128) {
+            return res.status(400).json({
+                success: false,
+                error: 'New password must be between 8 and 128 characters.'
+            });
+        }
+        if (currentPassword === newPassword) {
+            return res.status(400).json({
+                success: false,
+                error: 'New password must be different from your current password.'
+            });
+        }
+
+        if (!(await verifyPassword(currentPassword, user.hash))) {
+            return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
+        }
+
+        const nextHash = await hashPassword(newPassword);
+        db.prepare('UPDATE users SET hash = ? WHERE id = ?').run(nextHash, user.id);
+
+        return res.json({
+            success: true,
+            message: 'Password updated successfully.'
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
 async function deleteAccount(req, res, next) {
     try {
         const cookies = parseCookies(req.headers.cookie);
@@ -527,5 +575,6 @@ module.exports = {
     me,
     checkUsername,
     updateProfile,
+    changePassword,
     deleteAccount
 };

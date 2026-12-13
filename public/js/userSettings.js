@@ -6,7 +6,7 @@ const STORAGE_KEY = 'hostshell_ui_prefs';
 const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{1,28}[a-z0-9]$/;
 const ALLOWED_FONT_SIZES = new Set(['11px', '12px', '13.5px', '14px', '16px']);
 const ALLOWED_ACCENT_COLORS = new Set(['#8b5cf6', '#10b981', '#3b82f6', '#f59e0b']);
-const ALLOWED_BORDER_COLORS = new Set(['#8b5cf6', '#a1a1aa', '#10b981', '#3b82f6', '#f59e0b', '#26262a']);
+const ALLOWED_BORDER_COLORS = new Set(['#26262a', '#8b5cf6', '#a1a1aa', '#10b981', '#3b82f6', '#f59e0b']);
 const ALLOWED_DARKNESS_THEMES = new Set(['obsidian', 'pitch', 'charcoal', 'slate']);
 
 let backFromUserSettingsBtn;
@@ -24,6 +24,20 @@ let prefTerminalFontSize;
 let prefAccentColor;
 let prefBorderColor;
 let prefThemeDarkness;
+
+let toggleResetPasswordBtn;
+let resetPasswordBox;
+let resetPasswordForm;
+let currentPasswordInput;
+let newPasswordInput;
+let repeatNewPasswordInput;
+let errCurrentPassword;
+let errNewPassword;
+let errRepeatNewPassword;
+let resetPasswordFeedback;
+let submitResetPasswordBtn;
+let cancelResetPasswordBtn;
+
 let securitySignOutBtn;
 let prefAutoPoll;
 let prefAutoPollLabel;
@@ -95,7 +109,7 @@ export function applySavedPreferences() {
     document.documentElement.style.setProperty('--accent-primary', accent);
     if (prefAccentColor) prefAccentColor.value = accent;
 
-    const borderColor = ALLOWED_BORDER_COLORS.has(prefs.borderColor) ? prefs.borderColor : accent;
+    const borderColor = ALLOWED_BORDER_COLORS.has(prefs.borderColor) ? prefs.borderColor : '#26262a';
     document.documentElement.style.setProperty('--accent-border', borderColor);
     if (prefBorderColor) prefBorderColor.value = borderColor;
 
@@ -128,6 +142,92 @@ export function syncUserSettingsInfo() {
     if (profileProjectCount) {
         const count = state.cachedProjects.length;
         profileProjectCount.textContent = `${count} ${count === 1 ? 'project' : 'projects'}`;
+    }
+}
+
+function clearResetPasswordForm(hideBox = false) {
+    if (errCurrentPassword) errCurrentPassword.textContent = '';
+    if (errNewPassword) errNewPassword.textContent = '';
+    if (errRepeatNewPassword) errRepeatNewPassword.textContent = '';
+    if (resetPasswordFeedback) {
+        resetPasswordFeedback.textContent = '';
+        resetPasswordFeedback.className = 'feedback-banner err hidden';
+    }
+    if (currentPasswordInput) currentPasswordInput.value = '';
+    if (newPasswordInput) newPasswordInput.value = '';
+    if (repeatNewPasswordInput) repeatNewPasswordInput.value = '';
+    if (hideBox && resetPasswordBox) {
+        resetPasswordBox.classList.add('hidden');
+    }
+}
+
+async function handleResetPasswordSubmit(e) {
+    e.preventDefault();
+    if (errCurrentPassword) errCurrentPassword.textContent = '';
+    if (errNewPassword) errNewPassword.textContent = '';
+    if (errRepeatNewPassword) errRepeatNewPassword.textContent = '';
+    if (resetPasswordFeedback) {
+        resetPasswordFeedback.textContent = '';
+        resetPasswordFeedback.className = 'feedback-banner err hidden';
+    }
+
+    const currentPassword = currentPasswordInput?.value || '';
+    const newPassword = newPasswordInput?.value || '';
+    const repeatNewPassword = repeatNewPasswordInput?.value || '';
+    let valid = true;
+
+    if (!currentPassword) {
+        if (errCurrentPassword) errCurrentPassword.textContent = 'Enter your current password.';
+        valid = false;
+    }
+    if (!newPassword || newPassword.length < 8 || newPassword.length > 128) {
+        if (errNewPassword) errNewPassword.textContent = 'New password must be 8–128 characters.';
+        valid = false;
+    }
+    if (!repeatNewPassword || newPassword !== repeatNewPassword) {
+        if (errRepeatNewPassword) errRepeatNewPassword.textContent = 'Passwords do not match.';
+        valid = false;
+    }
+    if (!valid) return;
+
+    if (submitResetPasswordBtn) {
+        submitResetPasswordBtn.disabled = true;
+        submitResetPasswordBtn.textContent = 'Updating...';
+    }
+
+    try {
+        const res = await fetch('/api/auth/change-password', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ currentPassword, newPassword })
+        });
+        if (handleUnauthorized(res)) return;
+        const data = await parseJsonSafe(res);
+
+        if (!res.ok) {
+            if (resetPasswordFeedback) {
+                resetPasswordFeedback.textContent = data.error || 'Failed to update password.';
+                resetPasswordFeedback.className = 'feedback-banner err';
+            }
+            return;
+        }
+
+        clearResetPasswordForm(false);
+        if (resetPasswordFeedback) {
+            resetPasswordFeedback.textContent = data.message || 'Password updated successfully.';
+            resetPasswordFeedback.className = 'feedback-banner ok';
+        }
+    } catch (err) {
+        if (resetPasswordFeedback) {
+            resetPasswordFeedback.textContent = `Network error: ${err.message}`;
+            resetPasswordFeedback.className = 'feedback-banner err';
+        }
+    } finally {
+        if (submitResetPasswordBtn) {
+            submitResetPasswordBtn.disabled = false;
+            submitResetPasswordBtn.textContent = 'Update Password';
+        }
     }
 }
 
@@ -301,6 +401,7 @@ export function openUserSettings(tab = 'profile') {
     setUserTab(tab);
     if (profileSaveFeedback) profileSaveFeedback.textContent = '';
     if (deleteAccountFeedback) deleteAccountFeedback.textContent = '';
+    clearResetPasswordForm(true);
     closeDeleteAccountModal();
     navigateTo('userSettings', 'User Settings');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -328,6 +429,20 @@ export function initUserSettingsModule(callbacks = {}) {
     prefAccentColor = document.getElementById('prefAccentColor');
     prefBorderColor = document.getElementById('prefBorderColor');
     prefThemeDarkness = document.getElementById('prefThemeDarkness');
+
+    toggleResetPasswordBtn = document.getElementById('toggleResetPasswordBtn');
+    resetPasswordBox = document.getElementById('resetPasswordBox');
+    resetPasswordForm = document.getElementById('resetPasswordForm');
+    currentPasswordInput = document.getElementById('currentPasswordInput');
+    newPasswordInput = document.getElementById('newPasswordInput');
+    repeatNewPasswordInput = document.getElementById('repeatNewPasswordInput');
+    errCurrentPassword = document.getElementById('err-currentPassword');
+    errNewPassword = document.getElementById('err-newPassword');
+    errRepeatNewPassword = document.getElementById('err-repeatNewPassword');
+    resetPasswordFeedback = document.getElementById('resetPasswordFeedback');
+    submitResetPasswordBtn = document.getElementById('submitResetPasswordBtn');
+    cancelResetPasswordBtn = document.getElementById('cancelResetPasswordBtn');
+
     securitySignOutBtn = document.getElementById('securitySignOutBtn');
     prefAutoPoll = document.getElementById('prefAutoPoll');
     prefAutoPollLabel = document.getElementById('prefAutoPollLabel');
@@ -368,17 +483,11 @@ export function initUserSettingsModule(callbacks = {}) {
     });
 
     prefAccentColor?.addEventListener('change', () => {
-        const nextAccent = prefAccentColor.value;
-        const patch = { accentColor: nextAccent };
-        if (!prefBorderColor || !prefBorderColor.dataset.userPicked) {
-            patch.borderColor = nextAccent;
-        }
-        savePrefs(patch);
+        savePrefs({ accentColor: prefAccentColor.value });
         applySavedPreferences();
     });
 
     prefBorderColor?.addEventListener('change', () => {
-        prefBorderColor.dataset.userPicked = '1';
         savePrefs({ borderColor: prefBorderColor.value });
         applySavedPreferences();
     });
@@ -387,6 +496,19 @@ export function initUserSettingsModule(callbacks = {}) {
         savePrefs({ themeDarkness: prefThemeDarkness.value });
         applySavedPreferences();
     });
+
+    toggleResetPasswordBtn?.addEventListener('click', () => {
+        const willOpen = resetPasswordBox?.classList.contains('hidden');
+        clearResetPasswordForm(false);
+        resetPasswordBox?.classList.toggle('hidden', !willOpen);
+        if (willOpen) currentPasswordInput?.focus();
+    });
+
+    cancelResetPasswordBtn?.addEventListener('click', () => {
+        clearResetPasswordForm(true);
+    });
+
+    resetPasswordForm?.addEventListener('submit', handleResetPasswordSubmit);
 
     prefAutoPoll?.addEventListener('change', () => {
         savePrefs({ autoPoll: prefAutoPoll.checked });

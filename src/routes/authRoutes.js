@@ -10,6 +10,7 @@ const {
     me,
     checkUsername,
     updateProfile,
+    changePassword,
     deleteAccount
 } = require('../controllers/authController');
 
@@ -28,6 +29,7 @@ router.post('/logout', logout);
 router.get('/me', me);
 router.get('/check-username', authRateLimit, checkUsername);
 router.patch('/profile', authRateLimit, updateProfile);
+router.post('/change-password', authRateLimit, changePassword);
 router.delete('/account', authRateLimit, deleteAccount);
 
 module.exports = router;

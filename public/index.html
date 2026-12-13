@@ -1078,8 +1078,47 @@
                 <section class="panel hidden" id="userTab-security">
                     <div class="panel-header">
                         <h2>Account Security</h2>
-                        <p class="panel-subtitle">Session management and authentication controls</p>
+                        <p class="panel-subtitle">Password reset, session management, and authentication controls</p>
                     </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>Reset Password</label>
+                            <p>Change your account password using your current password and a new password.</p>
+                        </div>
+                        <div class="setting-control">
+                            <button type="button" id="toggleResetPasswordBtn" class="btn-secondary">Reset Password</button>
+                        </div>
+                    </div>
+
+                    <div id="resetPasswordBox" class="setting-row single-col hidden">
+                        <form id="resetPasswordForm" class="auth-form" style="max-width:440px; gap:0.8rem;" novalidate>
+                            <div class="auth-field">
+                                <label for="currentPasswordInput">Current Password</label>
+                                <input type="password" id="currentPasswordInput" placeholder="Enter current password" autocomplete="current-password" maxlength="128" required>
+                                <span class="auth-field-error" id="err-currentPassword"></span>
+                            </div>
+
+                            <div class="auth-field">
+                                <label for="newPasswordInput">New Password</label>
+                                <input type="password" id="newPasswordInput" placeholder="Minimum 8 characters" autocomplete="new-password" minlength="8" maxlength="128" required>
+                                <span class="auth-field-error" id="err-newPassword"></span>
+                            </div>
+
+                            <div class="auth-field">
+                                <label for="repeatNewPasswordInput">Repeat New Password</label>
+                                <input type="password" id="repeatNewPasswordInput" placeholder="Repeat new password" autocomplete="new-password" minlength="8" maxlength="128" required>
+                                <span class="auth-field-error" id="err-repeatNewPassword"></span>
+                            </div>
+
+                            <div id="resetPasswordFeedback" class="feedback-banner err hidden"></div>
+
+                            <div style="display:flex; gap:0.6rem; flex-wrap:wrap;">
+                                <button type="submit" id="submitResetPasswordBtn" class="btn-primary btn-compact">Update Password</button>
+                                <button type="button" id="cancelResetPasswordBtn" class="btn-secondary btn-compact">Cancel</button>
+                            </div>
+                        </form>
+                    </div>
+
                     <div class="setting-row">
                         <div class="setting-info">
                             <label>Email OTP Verification</label>
