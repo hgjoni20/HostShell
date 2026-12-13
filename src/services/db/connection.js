@@ -2,31 +2,64 @@ const Database = require('better-sqlite3');
 const path = require('path');
 const fs = require('fs');
 
-const DATA_DIR = path.resolve(__dirname, '../../../data');
-const DB_PATH = path.join(DATA_DIR, 'minipaas.db');
+const envDbPath =
+    process.env.DB_PATH ||
+    process.env.DB_FILE ||
+    process.env.SQLITE_DB_PATH ||
+    '';
+
+const DEFAULT_DATA_DIR = path.resolve(__dirname, '../../../data');
+const DB_PATH = envDbPath
+    ? path.resolve(envDbPath)
+    : path.join(DEFAULT_DATA_DIR, 'hostshell.db');
+const DATA_DIR = path.dirname(DB_PATH);
+
+function resolveCodeOwnerIds() {
+    if (process.platform === 'win32') return null;
+    try {
+        const appRoot = path.resolve(__dirname, '../../../');
+        const st = fs.statSync(appRoot);
+        if (typeof st.uid === 'number' && typeof st.gid === 'number') {
+            return { uid: st.uid, gid: st.gid };
+        }
+    } catch (_) {}
+    return null;
+}
 
 function enforceDbPermissions() {
     if (process.platform === 'win32') return;
+    const ownerIds = resolveCodeOwnerIds();
     try {
         if (fs.existsSync(DATA_DIR)) {
-            fs.chmodSync(DATA_DIR, 0o700);
+            if (ownerIds) {
+                try {
+                    fs.chownSync(DATA_DIR, ownerIds.uid, ownerIds.gid);
+                } catch (_) {}
+            }
+            fs.chmodSync(DATA_DIR, 0o775);
         }
         for (const filePath of [DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`]) {
             if (fs.existsSync(filePath)) {
-                fs.chmodSync(filePath, 0o600);
+                if (ownerIds) {
+                    try {
+                        fs.chownSync(filePath, ownerIds.uid, ownerIds.gid);
+                    } catch (_) {}
+                }
+                fs.chmodSync(filePath, 0o664);
             }
         }
     } catch (_) {}
 }
 
 if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o775 });
 }
 
 const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 enforceDbPermissions();
+
 db.exec(`
     CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -217,11 +250,7 @@ if (!userCols.includes('otp_last_sent_at')) {
 
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(LOWER(username)) WHERE username IS NOT NULL');
 
-db.prepare(`
-    INSERT OR IGNORE INTO users (id, email, hash, email_verified)
-    VALUES (1, 'admin@minipaas.local', '!LOCKED_LEGACY_ACCOUNT', 1)
-`).run();
-
+// Default user seeding is handled by install.sh (or user registration), never here.
 enforceDbPermissions();
 
 function vacuumInto(targetPath) {
