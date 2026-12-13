@@ -19,10 +19,15 @@ log_error()   { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
 
 # 1. Root privilege check
 if [[ "$EUID" -ne 0 ]]; then
-  log_error "This script must be run as root (use: sudo ./setup.sh)"
+  log_error "This script must be run as root (use: sudo ./install.sh)"
 fi
 
-APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "$(basename "$SCRIPT_DIR")" == "scripts" && -f "${SCRIPT_DIR}/../package.json" ]]; then
+  APP_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+else
+  APP_DIR="$SCRIPT_DIR"
+fi
 APP_USER="${SUDO_USER:-root}"
 
 # Directories matching HostShell .env architecture
@@ -30,8 +35,8 @@ VAR_LIB_DIR="/var/lib/hostshell"
 SQLITE_DIR="${VAR_LIB_DIR}/service-dbs"
 BACKUP_DIR="${VAR_LIB_DIR}/backups"
 SERVICES_BACKUP_DIR="${VAR_LIB_DIR}/services-backups"
+STATIC_DIR="${VAR_LIB_DIR}/static"
 BUILDS_DIR="${APP_DIR}/builds"
-STATIC_DIR="${APP_DIR}/srv/static"
 CADDY_CONF_DIR="/etc/caddy/conf.d"
 DOCKER_NET="paas-net"
 
@@ -86,18 +91,27 @@ else
 fi
 
 mkdir -p "$CADDY_CONF_DIR"
-if [[ -f /etc/caddy/Caddyfile ]] && ! grep -q "import ${CADDY_CONF_DIR}/\*.caddy" /etc/caddy/Caddyfile; then
-  log_info "Adding dynamic site import to /etc/caddy/Caddyfile..."
-  echo -e "\nimport ${CADDY_CONF_DIR}/*.caddy" >> /etc/caddy/Caddyfile
+if [[ -f /etc/caddy/Caddyfile ]]; then
+  if grep -qE "import[[:space:]]+${CADDY_CONF_DIR}/\*\.caddy" /etc/caddy/Caddyfile; then
+    log_info "Updating Caddyfile site import from *.caddy to *.conf..."
+    sed -i "s|import[[:space:]]\+${CADDY_CONF_DIR}/\*\.caddy|import ${CADDY_CONF_DIR}/*.conf|g" /etc/caddy/Caddyfile
+  elif ! grep -qE "import[[:space:]]+${CADDY_CONF_DIR}/\*\.conf" /etc/caddy/Caddyfile; then
+    log_info "Adding dynamic site import to /etc/caddy/Caddyfile..."
+    echo -e "\nimport ${CADDY_CONF_DIR}/*.conf" >> /etc/caddy/Caddyfile
+  fi
 fi
 systemctl enable --now caddy
+if systemctl is-active --quiet caddy; then
+  systemctl reload caddy
+fi
 
 # 6. Create HostShell, SQLite, Builds, Static & Backup directories
 log_info "Creating data, build, static, and backup directories..."
 mkdir -p "$SQLITE_DIR" "$BACKUP_DIR" "$SERVICES_BACKUP_DIR" "$BUILDS_DIR" "$STATIC_DIR"
 chown -R root:root "$VAR_LIB_DIR"
-chmod 755 "$VAR_LIB_DIR" "$SQLITE_DIR" "$BACKUP_DIR" "$SERVICES_BACKUP_DIR" "$BUILDS_DIR" "$STATIC_DIR"
-log_success "Directories created."
+chmod 755 "$VAR_LIB_DIR" "$SQLITE_DIR" "$BUILDS_DIR" "$STATIC_DIR"
+chmod 700 "$BACKUP_DIR" "$SERVICES_BACKUP_DIR"
+log_success "Directories created with secure permissions."
 
 # 7. Create internal Docker network
 if ! docker network inspect "$DOCKER_NET" >/dev/null 2>&1; then
@@ -127,6 +141,22 @@ if [[ ! -f "$ENV_FILE" ]]; then
     log_warn ".env.example not found; created a fresh .env file."
   fi
 fi
+chown root:root "$ENV_FILE"
+chmod 600 "$ENV_FILE"
+
+get_env_var() {
+  local key="$1"
+  if [[ ! -f "$ENV_FILE" ]]; then
+    echo ""
+    return
+  fi
+  grep -E "^${key}=" "$ENV_FILE" | tail -n 1 | cut -d'=' -f2- | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^["'\'']//' -e 's/["'\'']$//'
+}
+
+is_missing_or_placeholder() {
+  local val="$1"
+  [[ -z "$val" || "$val" =~ ^(change_me|changeme|your_|replace_|example|placeholder|secret) ]]
+}
 
 set_env_var() {
   local key="$1"
@@ -138,18 +168,34 @@ set_env_var() {
   fi
 }
 
-# Core server & network settings
-ADMIN_KEY="$(openssl rand -hex 32)"
+# Core server & network settings (idempotent secrets)
+EXISTING_ADMIN_KEY="$(get_env_var "ADMIN_API_KEY")"
+if is_missing_or_placeholder "$EXISTING_ADMIN_KEY"; then
+  ADMIN_KEY="$(openssl rand -hex 32)"
+  set_env_var "ADMIN_API_KEY" "$ADMIN_KEY"
+  log_success "Generated new ADMIN_API_KEY."
+else
+  log_info "Preserving existing ADMIN_API_KEY in .env."
+fi
+
+EXISTING_OTP_SECRET="$(get_env_var "OTP_SECRET")"
+if is_missing_or_placeholder "$EXISTING_OTP_SECRET"; then
+  OTP_SECRET="$(openssl rand -hex 32)"
+  set_env_var "OTP_SECRET" "$OTP_SECRET"
+  log_success "Generated new OTP_SECRET."
+else
+  log_info "Preserving existing OTP_SECRET in .env."
+fi
+
 set_env_var "NODE_ENV" "production"
 set_env_var "PORT" "4000"
 set_env_var "HOST" "0.0.0.0"
-set_env_var "ADMIN_API_KEY" "$ADMIN_KEY"
 set_env_var "SERVER_IP" "$SERVER_IP"
 set_env_var "BASE_DOMAIN" "$BASE_DOMAIN"
 set_env_var "CORS_ORIGIN" "http://${SERVER_IP}:4000"
 set_env_var "ALLOWED_ORIGIN" "http://${SERVER_IP}:4000"
 
-# Caddy & paths
+# Caddy & canonical paths
 set_env_var "ENABLE_CADDY" "true"
 set_env_var "CADDY_IN_DOCKER" "false"
 set_env_var "CADDY_CONF_DIR" "$CADDY_CONF_DIR"
@@ -223,6 +269,8 @@ if [[ "$INSTALL_MYSQL" =~ ^[Yy]$ ]]; then
   fi
 fi
 
+chmod 600 "$ENV_FILE"
+
 # 11. Install HostShell Node.js dependencies
 log_info "Installing npm dependencies in ${APP_DIR}..."
 cd "$APP_DIR"
@@ -263,8 +311,9 @@ echo "Dashboard URL    : http://${SERVER_IP}:4000"
 echo "Base Domain      : ${BASE_DOMAIN}"
 echo "App Directory    : ${APP_DIR}"
 echo "Environment File : ${ENV_FILE}"
+echo "Static Assets    : ${STATIC_DIR}"
 echo "SQLite Volumes   : ${SQLITE_DIR}"
-echo "Backups          : ${BACKUP_DIR} & ${SERVICES_BACKUP_DIR}"
+echo "Backups (0700)   : ${BACKUP_DIR} & ${SERVICES_BACKUP_DIR}"
 echo "Docker Network   : ${DOCKER_NET}"
 echo "Service Status   : systemctl status hostshell"
 echo "Live Logs        : journalctl -u hostshell -f"
