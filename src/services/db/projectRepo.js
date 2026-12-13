@@ -1,5 +1,11 @@
 const { db } = require('./connection');
 
+const parsedMaxBuildLogBytes = Number(process.env.MAX_BUILD_LOG_BYTES);
+const MAX_BUILD_LOG_BYTES =
+    Number.isFinite(parsedMaxBuildLogBytes) && parsedMaxBuildLogBytes >= 1024
+        ? Math.floor(parsedMaxBuildLogBytes)
+        : 32 * 1024;
+
 const upsertStmt = db.prepare(`
     INSERT INTO projects (
         id, user_id, name, repo_url, branch, dockerfile_path,
@@ -68,11 +74,26 @@ const prepareDeploymentAtomic = db.transaction((serviceName, userId, buildRecord
 function appendBuildLog(name, line) {
     const timestamp = new Date().toISOString().split('T')[1].slice(0, 8);
     const entry = `[${timestamp}] ${line}\n`;
+    const now = new Date().toISOString();
+
+    const row = db.prepare('SELECT build_logs FROM projects WHERE name = ?').get(name);
+    if (!row) return;
+
+    let nextLogs = (row.build_logs || '') + entry;
+    if (Buffer.byteLength(nextLogs, 'utf8') > MAX_BUILD_LOG_BYTES) {
+        const buf = Buffer.from(nextLogs, 'utf8');
+        nextLogs = buf.subarray(buf.length - MAX_BUILD_LOG_BYTES).toString('utf8');
+        const firstNewline = nextLogs.indexOf('\n');
+        if (firstNewline !== -1 && firstNewline < nextLogs.length - 1) {
+            nextLogs = nextLogs.slice(firstNewline + 1);
+        }
+    }
+
     db.prepare(`
         UPDATE projects
-        SET build_logs = COALESCE(build_logs, '') || ?, updated_at = ?
+        SET build_logs = ?, updated_at = ?
         WHERE name = ?
-    `).run(entry, new Date().toISOString(), name);
+    `).run(nextLogs, now, name);
 }
 
 function updateProjectDeployResult(name, { status, containerId = null, dockerfilePath = null, lastError = null }) {
@@ -262,6 +283,7 @@ function deleteProjectByNameForUser(name, userId) {
 }
 
 module.exports = {
+    MAX_BUILD_LOG_BYTES,
     allocateFreeHostPort,
     prepareDeploymentAtomic,
     appendBuildLog,

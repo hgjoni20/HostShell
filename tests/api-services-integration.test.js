@@ -29,7 +29,7 @@ function createTestServer() {
 test('Services API Integration (check-name, settings patch, rename guards)', async (t) => {
     const { server, baseUrl } = await createTestServer();
     const email = `srv-test-${Date.now()}@example.com`;
-    const user = createUnverifiedUser(email, hashPassword('SecretPass123!'), null, null, new Date().toISOString());
+    const user = createUnverifiedUser(email, await hashPassword('SecretPass123!'), null, null, new Date().toISOString());
     markUserEmailVerified(user.id);
     const { rawToken } = createSession(user.id);
     const cookieHeader = `${SESSION_COOKIE_NAME}=${rawToken}`;

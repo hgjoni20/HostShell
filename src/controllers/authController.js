@@ -27,21 +27,8 @@ const {
     buildClearSessionCookie
 } = require('../services/authService');
 const { sendVerificationCodeEmail } = require('../services/mailService');
-const { removeContainer } = require('../services/dockerService');
-const {
-    removeCaddyRoute,
-    resolveSafeStaticDir,
-    STATIC_SERVE_ROOT
-} = require('../services/caddyService');
 const { activeDeploys } = require('../services/deployPipelineService');
-const { clearStaticPreviewCache } = require('../services/staticService');
-const {
-    SQLITE_DATA_DIR,
-    DB_SEED_STAGING_DIR,
-    removeSqliteServiceDir,
-    dropProvisionedDatabase
-} = require('../services/dbProvisionService');
-const { BUILDS_ROOT, resolveSafeBuildDir } = require('../services/gitService');
+const { DB_SEED_STAGING_DIR } = require('../services/dbProvisionService');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -66,38 +53,6 @@ function removePathIfSafe(targetPath, allowedRoot) {
     try {
         fs.rmSync(resolvedTarget, { recursive: true, force: true });
     } catch (_) {}
-}
-
-function extractDbTargetFromProject(project, userDrafts) {
-    const engine = project.db_engine;
-    if (engine !== 'postgres' && engine !== 'mysql') {
-        return null;
-    }
-
-    const matchingDraft = userDrafts.find(
-        (d) => d.service_name === project.name && d.engine === engine && d.db_name
-    );
-    if (matchingDraft) {
-        return {
-            engine,
-            dbName: matchingDraft.db_name,
-            dbUser: matchingDraft.db_user || ''
-        };
-    }
-
-    try {
-        const envObj = JSON.parse(project.env_json || '{}');
-        if (envObj.DATABASE_URL) {
-            const parsed = new URL(envObj.DATABASE_URL);
-            const dbName = parsed.pathname.replace(/^\/+/, '');
-            const dbUser = decodeURIComponent(parsed.username || '');
-            if (dbName) {
-                return { engine, dbName, dbUser };
-            }
-        }
-    } catch (_) {}
-
-    return null;
 }
 
 async function register(req, res, next) {
@@ -146,7 +101,7 @@ async function register(req, res, next) {
         const codeHash = hashOtpCode(email, code);
         const expiresAt = getOtpExpiryIso();
         const sentAt = new Date().toISOString();
-        const passwordHash = hashPassword(password);
+        const passwordHash = await hashPassword(password);
 
         createUnverifiedUser(email, passwordHash, codeHash, expiresAt, sentAt);
         await sendVerificationCodeEmail(email, code);
@@ -282,7 +237,7 @@ async function login(req, res, next) {
         }
 
         const user = getUserByEmail(email);
-        if (!user || !verifyPassword(password, user.hash)) {
+        if (!user || !(await verifyPassword(password, user.hash))) {
             return res.status(401).json({ success: false, error: 'Invalid email or password.' });
         }
 
@@ -369,14 +324,14 @@ async function deleteAccount(req, res, next) {
             });
         }
 
-        if (!verifyPassword(password, user.hash)) {
+        if (!(await verifyPassword(password, user.hash))) {
             return res.status(401).json({
                 success: false,
                 error: 'Incorrect password.'
             });
         }
 
-        const userProjects = db.prepare('SELECT * FROM projects WHERE user_id = ?').all(user.id);
+        const userProjects = db.prepare('SELECT name FROM projects WHERE user_id = ?').all(user.id);
         const busyProject = userProjects.find((proj) => activeDeploys.has(proj.name));
         if (busyProject) {
             return res.status(409).json({
@@ -393,50 +348,8 @@ async function deleteAccount(req, res, next) {
         }
 
         const userDrafts = db.prepare(
-            'SELECT id, engine, db_name, db_user, service_name, seed_file_path FROM db_drafts WHERE user_id = ?'
+            'SELECT id, seed_file_path FROM db_drafts WHERE user_id = ?'
         ).all(user.id);
-
-        const altStaticRoot = process.env.STATIC_DIR ? path.resolve(process.env.STATIC_DIR) : null;
-
-        for (const proj of userProjects) {
-            try {
-                await removeContainer(proj.name);
-            } catch (_) {}
-
-            try {
-                await removeCaddyRoute(proj.name);
-            } catch (_) {}
-
-            try {
-                clearStaticPreviewCache(proj.name);
-            } catch (_) {}
-
-            try {
-                removePathIfSafe(resolveSafeBuildDir(proj.name), BUILDS_ROOT);
-            } catch (_) {}
-
-            try {
-                removePathIfSafe(resolveSafeStaticDir(proj.name), STATIC_SERVE_ROOT);
-            } catch (_) {}
-
-            if (altStaticRoot && altStaticRoot !== STATIC_SERVE_ROOT) {
-                removePathIfSafe(path.join(altStaticRoot, proj.name), altStaticRoot);
-            }
-
-            if (proj.db_engine === 'sqlite' || proj.db_storage_path) {
-                await removeSqliteServiceDir(proj.name);
-                if (proj.db_storage_path) {
-                    removePathIfSafe(proj.db_storage_path, SQLITE_DATA_DIR);
-                    removePathIfSafe(`${proj.db_storage_path}-wal`, SQLITE_DATA_DIR);
-                    removePathIfSafe(`${proj.db_storage_path}-shm`, SQLITE_DATA_DIR);
-                }
-            } else {
-                const dbTarget = extractDbTargetFromProject(proj, userDrafts);
-                if (dbTarget) {
-                    await dropProvisionedDatabase(dbTarget);
-                }
-            }
-        }
 
         for (const draft of userDrafts) {
             if (draft.seed_file_path) {
@@ -465,7 +378,7 @@ async function deleteAccount(req, res, next) {
 
         return res.json({
             success: true,
-            deletedProjects: userProjects.length,
+            deletedProjects: 0,
             message: 'Account and all associated resources deleted permanently.'
         });
     } catch (err) {

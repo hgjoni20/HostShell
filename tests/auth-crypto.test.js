@@ -9,12 +9,12 @@ const {
     parseCookies
 } = require('../src/services/authService');
 
-test('scrypt password hashing verifies valid passwords and rejects invalid ones', () => {
-    const hash = hashPassword('SuperSecret123!');
+test('scrypt password hashing verifies valid passwords and rejects invalid ones', async () => {
+    const hash = await hashPassword('SuperSecret123!');
     assert.ok(hash.startsWith('scrypt$'));
-    assert.equal(verifyPassword('SuperSecret123!', hash), true);
-    assert.equal(verifyPassword('WrongPassword!', hash), false);
-    assert.equal(verifyPassword('SuperSecret123!', 'invalid-hash-format'), false);
+    assert.equal(await verifyPassword('SuperSecret123!', hash), true);
+    assert.equal(await verifyPassword('WrongPassword!', hash), false);
+    assert.equal(await verifyPassword('SuperSecret123!', 'invalid-hash-format'), false);
 });
 
 test('OTP generates 6-digit codes and verifies with timing-safe comparison', () => {

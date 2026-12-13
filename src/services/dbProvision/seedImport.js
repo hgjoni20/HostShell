@@ -26,9 +26,25 @@ const FORBIDDEN_SQLITE_PATTERNS = [
 
 const OVERLAP_TAIL_BYTES = 128;
 
+const parsedMaxImportJobs = Number(process.env.MAX_IMPORT_JOBS);
+const MAX_IMPORT_JOBS =
+    Number.isFinite(parsedMaxImportJobs) && parsedMaxImportJobs >= 1
+        ? Math.floor(parsedMaxImportJobs)
+        : 100;
+
 // FIFO queue with concurrency = 1 so large imports never saturate CPU/disk I/O together
 let importQueueChain = Promise.resolve();
 const importJobs = new Map();
+
+function evictFinishedImportJobs() {
+    if (importJobs.size <= MAX_IMPORT_JOBS) return;
+    for (const [id, job] of importJobs.entries()) {
+        if (importJobs.size <= MAX_IMPORT_JOBS) break;
+        if (job.state === 'completed' || job.state === 'failed') {
+            importJobs.delete(id);
+        }
+    }
+}
 
 function getImportJobStatus(jobId) {
     return importJobs.get(jobId) || null;
@@ -47,6 +63,7 @@ function enqueueDbImportJob({ label, draftId = null }, taskFn) {
         error: null
     };
     importJobs.set(jobId, record);
+    evictFinishedImportJobs();
 
     const runPromise = importQueueChain.then(async () => {
         record.state = 'running';
@@ -61,6 +78,8 @@ function enqueueDbImportJob({ label, draftId = null }, taskFn) {
             record.finishedAt = new Date().toISOString();
             record.error = err?.message || 'Import failed';
             throw err;
+        } finally {
+            evictFinishedImportJobs();
         }
     });
 
@@ -451,6 +470,8 @@ function runDockerImportStream(dockerArgs, seedFilePath, label, timeoutMs = DB_I
 }
 
 module.exports = {
+    MAX_IMPORT_JOBS,
+    importJobs,
     validateSqliteSeedSql,
     stageDatabaseSeedFile,
     importSqliteSqlSafely,
