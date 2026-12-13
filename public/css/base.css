@@ -10,7 +10,7 @@
     --text-muted: #a1a1aa;
     --accent-purple: #8b5cf6;
     --accent-primary: var(--accent-purple);
-    --accent-border: var(--accent-primary);
+    --accent-border: #26262a;
     --accent-green: #10b981;
     --accent-red: #ef4444;
     --accent-amber: #f59e0b;
@@ -22,28 +22,48 @@
 }
 
 /* Template Darkness Variants */
+:root[data-theme-darkness="obsidian"] {
+    --bg-canvas: #0b0b0c;
+    --bg-panel: #111113;
+    --bg-input: #18181b;
+    --bg-prefix: #202024;
+}
+
 :root[data-theme-darkness="pitch"] {
-    --bg-canvas: #050506;
-    --bg-panel: #0c0c0e;
-    --bg-input: #131316;
-    --bg-prefix: #19191d;
-    --border-subtle: #222227;
+    --bg-canvas: #040405;
+    --bg-panel: #09090b;
+    --bg-input: #0f0f12;
+    --bg-prefix: #151519;
 }
 
 :root[data-theme-darkness="charcoal"] {
-    --bg-canvas: #111216;
-    --bg-panel: #17181d;
-    --bg-input: #1f2128;
-    --bg-prefix: #272932;
-    --border-subtle: #313440;
+    --bg-canvas: #14161c;
+    --bg-panel: #1c1f27;
+    --bg-input: #252934;
+    --bg-prefix: #2e3341;
 }
 
 :root[data-theme-darkness="slate"] {
-    --bg-canvas: #16181d;
-    --bg-panel: #1e2128;
-    --bg-input: #272b34;
-    --bg-prefix: #303540;
-    --border-subtle: #3d4352;
+    --bg-canvas: #1b1f29;
+    --bg-panel: #242936;
+    --bg-input: #2e3545;
+    --bg-prefix: #394154;
+}
+
+/* Apply chosen border color across panels, cards, navs, and inputs */
+.panel,
+.stat-card,
+.meta-card,
+.metric-tile,
+.user-settings-nav,
+.top-bar,
+input[type="text"],
+input[type="url"],
+input[type="number"],
+input[type="password"],
+select,
+textarea {
+    border-color: var(--accent-border);
 }
 
 * {
