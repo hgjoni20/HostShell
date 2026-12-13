@@ -199,7 +199,7 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
     const dockerfilePath = generateDockerfileFn(buildDir, config, onStep);
 
     onStep('BUILD', 'Building container image...');
-    await runDockerBuildFn(imageTag, buildDir, onRaw, general.computePlan);
+    await runDockerBuildFn(imageTag, buildDir, onRaw, general.computePlan, dockerfilePath);
     onStep('BUILD', 'Container image built successfully.');
 
     onStep('DEPLOY', `Starting container on internal port ${networking.internalPort}...`);

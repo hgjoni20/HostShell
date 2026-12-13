@@ -22,6 +22,11 @@ import { resetDbDraftUI, restoreDbDraftFromSnapshot } from './wizardDb.js';
 import { getEnvRowsArray, setEnvRowsArray } from './wizardEnv.js';
 import { syncWorkloadModeUI } from './wizardNav.js';
 
+let wizardSessionEpoch = 0;
+let inFlightSavePromise = null;
+let queuedSaveOptions = null;
+let lastExitSaveSignature = '';
+
 function getLocalStorageKey() {
     const email = state.currentUser?.email || 'anon';
     return `${LOCAL_DRAFT_PREFIX}${email.toLowerCase()}`;
@@ -65,6 +70,7 @@ export function hasMeaningfulDraftData(snapshot) {
 export function persistLocalDraft() {
     if (!state.currentUser) return;
     ctx.isDirty = true;
+    lastExitSaveSignature = '';
     setDraftStatusText('Unsaved local changes');
     try {
         localStorage.setItem(getLocalStorageKey(), JSON.stringify(collectWizardSnapshot()));
@@ -104,7 +110,7 @@ function applySnapshotToForm(snap) {
     if (dom.buildCommandInput) dom.buildCommandInput.value = snap.buildCommand ?? (snap.computePlan === 'static' ? '' : 'npm install');
     if (dom.publishDirInput) dom.publishDirInput.value = snap.publishDir || '.';
     if (dom.preDeployCommandInput) dom.preDeployCommandInput.value = snap.preDeployCommand || '';
-    if (dom.startCommandInput) dom.startCommandInput.value = snap.startCommand || 'node server.js';
+    if (dom.startCommandInput) dom.startCommandInput.value = snap.startCommand ?? 'node server.js';
     if (dom.internalPortInput) dom.internalPortInput.value = snap.internalPort || 3000;
     if (dom.healthCheckPathInput) dom.healthCheckPathInput.value = snap.healthCheckPath || '/';
     if (dom.customDomainInput) dom.customDomainInput.value = snap.customDomain || '';
@@ -119,9 +125,14 @@ function applySnapshotToForm(snap) {
     ctx.currentStep = activeSteps.includes(Number(snap.currentStep)) ? Number(snap.currentStep) : activeSteps[0];
     syncWorkloadModeUI({ preserveValues: true });
     ctx.isDirty = false;
+    lastExitSaveSignature = '';
 }
 
 export function resetWizardState({ clearStorage = true } = {}) {
+    wizardSessionEpoch += 1;
+    queuedSaveOptions = null;
+    lastExitSaveSignature = '';
+
     ctx.activeProjectDraftId = null;
     ctx.currentStep = 1;
     ctx.isDirty = false;
@@ -154,6 +165,9 @@ export function resetWizardState({ clearStorage = true } = {}) {
 }
 
 export function openNewProjectWizard(draftRecord = null) {
+    wizardSessionEpoch += 1;
+    queuedSaveOptions = null;
+    lastExitSaveSignature = '';
     hideFeedback();
 
     if (draftRecord && draftRecord.payload) {
@@ -183,8 +197,9 @@ export function openNewProjectWizard(draftRecord = null) {
     }
 }
 
-export async function saveDraftToServer({ silent = false, keepalive = false } = {}) {
+async function executeSaveDraftRequest({ silent = false, keepalive = false } = {}) {
     if (!state.currentUser) return false;
+    const sessionEpoch = wizardSessionEpoch;
     const snap = collectWizardSnapshot();
     if (!hasMeaningfulDraftData(snap)) {
         if (!silent) {
@@ -193,14 +208,16 @@ export async function saveDraftToServer({ silent = false, keepalive = false } = 
         return false;
     }
 
+    const requestDraftId = ctx.activeProjectDraftId || undefined;
     const bodyObj = {
-        id: ctx.activeProjectDraftId || undefined,
+        id: requestDraftId,
         serviceName: snap.serviceName || 'untitled-draft',
         currentStep: snap.currentStep,
         payload: snap
     };
     const signature = JSON.stringify(bodyObj);
     if (silent && signature === ctx.lastServerSavedSignature) {
+        ctx.isDirty = false;
         return true;
     }
 
@@ -217,10 +234,18 @@ export async function saveDraftToServer({ silent = false, keepalive = false } = 
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(bodyObj)
         });
-        if (keepalive) {
-            ctx.lastServerSavedSignature = signature;
-            return true;
+
+        // Wizard was reset, discarded, or deployed while save was in-flight
+        if (sessionEpoch !== wizardSessionEpoch) {
+            if (!requestDraftId && res.ok) {
+                const staleData = await parseJsonSafe(res);
+                if (staleData.draft?.id) {
+                    await deleteServerDraft(staleData.draft.id);
+                }
+            }
+            return false;
         }
+
         if (handleUnauthorized(res)) return false;
 
         if (res.status === 404) {
@@ -230,6 +255,13 @@ export async function saveDraftToServer({ silent = false, keepalive = false } = 
         }
 
         const data = await parseJsonSafe(res);
+        if (sessionEpoch !== wizardSessionEpoch) {
+            if (!requestDraftId && data.draft?.id) {
+                await deleteServerDraft(data.draft.id);
+            }
+            return false;
+        }
+
         if (!res.ok) {
             if (!silent) showFeedback(data.error || `Failed to save draft (HTTP ${res.status}).`, true);
             return false;
@@ -257,7 +289,7 @@ export async function saveDraftToServer({ silent = false, keepalive = false } = 
         }
         return true;
     } catch (err) {
-        if (!silent) {
+        if (!silent && sessionEpoch === wizardSessionEpoch) {
             showFeedback(`Could not save draft: ${err.message}`, true);
         }
         return false;
@@ -267,6 +299,34 @@ export async function saveDraftToServer({ silent = false, keepalive = false } = 
             dom.saveDraftBtn.textContent = 'Save Draft';
         }
     }
+}
+
+export function saveDraftToServer({ silent = false, keepalive = false } = {}) {
+    if (!state.currentUser) return Promise.resolve(false);
+
+    if (inFlightSavePromise) {
+        queuedSaveOptions = {
+            silent: queuedSaveOptions ? (queuedSaveOptions.silent && silent) : silent,
+            keepalive: Boolean(queuedSaveOptions?.keepalive || keepalive)
+        };
+        return inFlightSavePromise;
+    }
+
+    const runSave = async (opts) => {
+        const result = await executeSaveDraftRequest(opts);
+        if (queuedSaveOptions) {
+            const nextOpts = queuedSaveOptions;
+            queuedSaveOptions = null;
+            return runSave(nextOpts);
+        }
+        return result;
+    };
+
+    inFlightSavePromise = runSave({ silent, keepalive }).finally(() => {
+        inFlightSavePromise = null;
+    });
+
+    return inFlightSavePromise;
 }
 
 export async function deleteServerDraft(draftId) {
@@ -352,9 +412,20 @@ export function saveDraftOnExitIfNeeded() {
         localStorage.setItem(getLocalStorageKey(), JSON.stringify(snap));
     } catch (_) {}
 
-    if (ctx.isDirty) {
-        saveDraftToServer({ silent: true, keepalive: true });
+    if (!ctx.isDirty) return;
+
+    const exitSig = JSON.stringify({
+        id: ctx.activeProjectDraftId || undefined,
+        serviceName: snap.serviceName || 'untitled-draft',
+        currentStep: snap.currentStep,
+        payload: snap
+    });
+    if (exitSig === lastExitSaveSignature || exitSig === ctx.lastServerSavedSignature) {
+        return;
     }
+
+    lastExitSaveSignature = exitSig;
+    saveDraftToServer({ silent: true, keepalive: true });
 }
 
 export function bindDraftEvents() {
@@ -365,7 +436,11 @@ export function bindDraftEvents() {
 
     dom.discardDraftBtn?.addEventListener('click', async () => {
         const draftToRemove = ctx.activeProjectDraftId;
+        const pendingSave = inFlightSavePromise;
         resetWizardState({ clearStorage: true });
+        if (pendingSave) {
+            await pendingSave.catch(() => {});
+        }
         if (draftToRemove) {
             await deleteServerDraft(draftToRemove);
             await loadSavedDrafts();

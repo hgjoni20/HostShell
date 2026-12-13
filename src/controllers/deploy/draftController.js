@@ -31,7 +31,6 @@ async function listProjectDrafts(req, res, next) {
 async function saveProjectDraft(req, res, next) {
     try {
         const userId = req.user.id;
-        const rawId = req.body?.id ? String(req.body.id).trim() : '';
         const payloadObj = req.body?.payload;
 
         if (!payloadObj || typeof payloadObj !== 'object' || Array.isArray(payloadObj)) {
@@ -41,6 +40,7 @@ async function saveProjectDraft(req, res, next) {
             });
         }
 
+        const rawId = String(req.body?.id || payloadObj.draftId || '').trim();
         if (rawId && !PROJECT_DRAFT_ID_REGEX.test(rawId)) {
             return res.status(400).json({
                 success: false,
@@ -48,7 +48,16 @@ async function saveProjectDraft(req, res, next) {
             });
         }
 
-        const existing = rawId ? getProjectDraftByIdForUser(rawId, userId) : null;
+        const rawServiceName = String(
+            req.body?.serviceName || payloadObj.serviceName || 'untitled-draft'
+        ).trim().slice(0, 60) || 'untitled-draft';
+
+        const existingById = rawId ? getProjectDraftByIdForUser(rawId, userId) : null;
+        const existingByName = !existingById && rawServiceName !== 'untitled-draft'
+            ? listProjectDraftsByUser(userId).find((d) => d.serviceName === rawServiceName)
+            : null;
+        const existing = existingById || existingByName || null;
+
         if (!existing && countProjectDraftsByUser(userId) >= MAX_DRAFTS_PER_USER) {
             return res.status(400).json({
                 success: false,
@@ -57,9 +66,6 @@ async function saveProjectDraft(req, res, next) {
         }
 
         const draftId = existing ? existing.id : `pdr_${crypto.randomBytes(12).toString('hex')}`;
-        const rawServiceName = String(
-            req.body?.serviceName || payloadObj.serviceName || 'untitled-draft'
-        ).trim().slice(0, 60) || 'untitled-draft';
 
         const parsedStep = Number(req.body?.currentStep ?? payloadObj.currentStep ?? 1);
         const currentStep = Number.isInteger(parsedStep) && parsedStep >= 1 && parsedStep <= 5

@@ -2,6 +2,7 @@ const path = require('path');
 const {
     getValidDbDraftForUser,
     consumeDbDraft,
+    listProjectDraftsByUser,
     deleteProjectDraftForUser,
     prepareDeploymentAtomic,
     updateProjectDatabaseInfo,
@@ -139,6 +140,12 @@ async function createOrDeployService(req, res, next) {
 
         if (projectDraftId && PROJECT_DRAFT_ID_REGEX.test(projectDraftId)) {
             deleteProjectDraftForUser(projectDraftId, userId);
+        }
+        const matchingDrafts = listProjectDraftsByUser(userId).filter(
+            (d) => d.serviceName === serviceName || d.payload?.serviceName === serviceName
+        );
+        for (const staleDraft of matchingDrafts) {
+            deleteProjectDraftForUser(staleDraft.id, userId);
         }
 
         setImmediate(() => runDeployPipeline(serviceName, config, hostPort, existed));

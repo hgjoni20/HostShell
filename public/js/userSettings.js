@@ -1,8 +1,10 @@
 import { state } from './state.js';
 import { parseJsonSafe, handleUnauthorized } from './api.js';
-import { escapeHtml } from './utils.js';
+import { escapeHtml, safeStorageGet, safeStorageSet } from './utils.js';
 
 const STORAGE_KEY = 'hostshell_ui_prefs';
+const ALLOWED_FONT_SIZES = new Set(['11px', '12px', '13.5px']);
+const ALLOWED_ACCENT_COLORS = new Set(['#8b5cf6', '#10b981', '#3b82f6', '#f59e0b']);
 
 let backFromUserSettingsBtn;
 let userSettingsNav;
@@ -32,32 +34,29 @@ let onOpenProject = () => {};
 
 function loadPrefs() {
     try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        return raw ? JSON.parse(raw) : {};
+        const raw = safeStorageGet(STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     } catch (_) {
         return {};
     }
 }
 
 function savePrefs(patch) {
-    try {
-        const current = loadPrefs();
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...current, ...patch }));
-    } catch (_) {
-        // Ignore storage quota errors
-    }
+    const current = loadPrefs();
+    safeStorageSet(STORAGE_KEY, JSON.stringify({ ...current, ...patch }));
 }
 
 export function applySavedPreferences() {
     const prefs = loadPrefs();
 
-    const fontSize = prefs.terminalFontSize || '12px';
+    const fontSize = ALLOWED_FONT_SIZES.has(prefs.terminalFontSize) ? prefs.terminalFontSize : '12px';
     document.querySelectorAll('.terminal-box').forEach((el) => {
         el.style.fontSize = fontSize;
     });
     if (prefTerminalFontSize) prefTerminalFontSize.value = fontSize;
 
-    const accent = prefs.accentColor || '#8b5cf6';
+    const accent = ALLOWED_ACCENT_COLORS.has(prefs.accentColor) ? prefs.accentColor : '#8b5cf6';
     document.documentElement.style.setProperty('--accent-purple', accent);
     if (prefAccentColor) prefAccentColor.value = accent;
 

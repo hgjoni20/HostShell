@@ -1,5 +1,5 @@
 import { state } from '../state.js';
-import { getProjectPlan, isStaticService, normalizeDisplayStatus } from '../utils.js';
+import { getProjectPlan, isStaticService, normalizeDisplayStatus, isSafePreviewUrl } from '../utils.js';
 import { parseJsonSafe, handleUnauthorized } from '../api.js';
 import {
     fetchContainerLogsOnDemand,
@@ -99,9 +99,12 @@ export function syncDetailHeader(srv) {
     dom.detailBranchMeta.textContent = `branch: ${branch}`;
 
     if (srv.status === 'live' || srv.status === 'static') {
-        dom.detailPreviewLink.href = srv.previewUrl || `/preview/${encodeURIComponent(name)}/`;
+        const candidates = [srv.url, srv.previewUrl, `/preview/${encodeURIComponent(name)}/`];
+        const safeHref = candidates.find((u) => isSafePreviewUrl(u)) || `/preview/${encodeURIComponent(name)}/`;
+        dom.detailPreviewLink.href = safeHref;
         dom.detailPreviewLink.classList.remove('hidden');
     } else {
+        dom.detailPreviewLink.removeAttribute('href');
         dom.detailPreviewLink.classList.add('hidden');
     }
 

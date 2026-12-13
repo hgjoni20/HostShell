@@ -26,7 +26,7 @@ export function renderReviewSummary() {
         ['Build', dom.buildCommandInput?.value.trim() || '(none)'],
         isStatic
             ? ['Publish Dir', dom.publishDirInput?.value.trim() || '.']
-            : ['Entrypoint', dom.startCommandInput?.value.trim() || '—'],
+            : ['Entrypoint', dom.startCommandInput?.value.trim() || '(Dockerfile CMD / auto)'],
         ...(!isStatic ? [
             ['Database', dbEngine === 'none' ? 'None' : `${dbEngine.toUpperCase()}${ctx.activeDbDraft?.dbName ? ` (${ctx.activeDbDraft.dbName})` : ''}`],
             ['Port', String(dom.internalPortInput?.value || 3000)],
@@ -106,7 +106,7 @@ export function syncWorkloadModeUI(options = {}) {
     }
 
     if (dom.startCommandInput) {
-        dom.startCommandInput.required = !isStatic;
+        dom.startCommandInput.required = false;
     }
 
     dom.stepperPill4?.classList.toggle('hidden', isStatic);

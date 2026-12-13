@@ -171,10 +171,35 @@ function sanitizeSingleLine(value, fieldName) {
     return str;
 }
 
+function resolveSubdirDockerfile(buildDir, safeRootDir) {
+    if (!safeRootDir) return null;
+    const absBuildDir = path.resolve(buildDir);
+    const subDir = path.resolve(absBuildDir, safeRootDir);
+    if (!subDir.startsWith(absBuildDir + path.sep)) {
+        throw new Error('Invalid rootDirectory path.');
+    }
+    const candidate = path.join(subDir, 'Dockerfile');
+    try {
+        if (fs.lstatSync(candidate).isFile()) {
+            return candidate;
+        }
+    } catch (_) {}
+    return null;
+}
+
 function generateDockerfile(buildDir, config, onStep = () => {}) {
     const { build = {}, deploy = {}, networking = {} } = config || {};
-    const dockerfilePath = path.join(buildDir, 'Dockerfile');
+    const safeRootDir = build.rootDirectory
+        ? sanitizeSingleLine(build.rootDirectory, 'rootDirectory').replace(/^\/+|\/+$/g, '')
+        : '';
 
+    const subDockerfilePath = resolveSubdirDockerfile(buildDir, safeRootDir);
+    if (subDockerfilePath) {
+        onStep('BUILD', `Using existing Dockerfile from ${safeRootDir}/Dockerfile.`);
+        return subDockerfilePath;
+    }
+
+    const dockerfilePath = path.join(buildDir, 'Dockerfile');
     if (fs.existsSync(dockerfilePath)) {
         onStep('BUILD', 'Using existing Dockerfile from repository.');
         return dockerfilePath;
@@ -192,9 +217,6 @@ function generateDockerfile(buildDir, config, onStep = () => {}) {
         );
     }
 
-    const safeRootDir = build.rootDirectory
-        ? sanitizeSingleLine(build.rootDirectory, 'rootDirectory').replace(/^\/+|\/+$/g, '')
-        : '';
     const workDir = safeRootDir ? `/app/${safeRootDir}` : '/app';
 
     const buildCommand = sanitizeSingleLine(build.buildCommand, 'buildCommand');
@@ -253,16 +275,33 @@ function generateDockerfile(buildDir, config, onStep = () => {}) {
     return dockerfilePath;
 }
 
-function runDockerBuild(imageTag, buildDir, onRaw = () => {}, computePlan = 'standard') {
+function runDockerBuild(imageTag, buildDir, onRaw = () => {}, computePlan = 'standard', dockerfilePath = null) {
     return new Promise((resolve, reject) => {
         const { memory, cpus } = getBuildResourceLimits(computePlan);
+        const absBuildDir = path.resolve(buildDir);
+        let contextDir = absBuildDir;
+        const dockerfileArgs = [];
+
+        if (dockerfilePath) {
+            const absDockerfile = path.resolve(dockerfilePath);
+            if (!absDockerfile.startsWith(absBuildDir + path.sep)) {
+                return reject(new Error('Invalid Dockerfile path outside build directory.'));
+            }
+            const dfDir = path.dirname(absDockerfile);
+            if (dfDir !== absBuildDir) {
+                contextDir = dfDir;
+                dockerfileArgs.push('-f', absDockerfile);
+            }
+        }
+
         const args = [
             'build',
             '--memory', memory,
             '--cpu-period', '100000',
             '--cpu-quota', String(Math.max(10000, Math.round(Number(cpus) * 100000))),
+            ...dockerfileArgs,
             '-t', imageTag,
-            buildDir
+            contextDir
         ];
         const child = spawn('docker', args);
 
