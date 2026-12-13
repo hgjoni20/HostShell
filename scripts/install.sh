@@ -169,10 +169,12 @@ case "${MODE_CHOICE:-1}" in
   2|multiuser|MULTIUSER|multi-user|MULTI-USER)
     APP_MODE="multiuser"
     PERSONAL_MODE_FLAG="false"
+    ALLOW_REGISTRATION_FLAG="true"
     ;;
   *)
     APP_MODE="personal"
     PERSONAL_MODE_FLAG="true"
+    ALLOW_REGISTRATION_FLAG="false"
     ;;
 esac
 
@@ -260,6 +262,7 @@ set_env_var "CORS_ORIGIN" "http://${SERVER_IP}:4000"
 set_env_var "ALLOWED_ORIGIN" "http://${SERVER_IP}:4000"
 set_env_var "APP_MODE" "$APP_MODE"
 set_env_var "PERSONAL_MODE" "$PERSONAL_MODE_FLAG"
+set_env_var "ALLOW_REGISTRATION" "$ALLOW_REGISTRATION_FLAG"
 set_env_var "SKIP_DEFAULT_USER_SEED" "true"
 set_env_var "DB_PATH" "$DB_FILE"
 set_env_var "DB_FILE" "$DB_FILE"
@@ -362,70 +365,67 @@ if [[ "$APP_MODE" == "personal" ]]; then
   PERSONAL_PASS="$(node -e 'const c="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"; const r=require("crypto"); let s=""; for(let i=0;i<8;i++) s+=c[r.randomInt(0,c.length)]; console.log(s);')"
   log_info "Initializing database '${DB_FILE}' and writing personal account '${PERSONAL_EMAIL}'..."
 
-  node - "$DB_FILE" "$PERSONAL_EMAIL" "$PERSONAL_PASS" <<'NODE_EOF'
+  node - "$APP_DIR" "$DB_FILE" "$PERSONAL_EMAIL" "$PERSONAL_PASS" <<'NODE_EOF'
 const fs = require('fs');
 const path = require('path');
 
-const [dbPath, email, plainPass] = process.argv.slice(2);
-fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+(async () => {
+  const [appDir, dbPath, email, plainPass] = process.argv.slice(2);
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
-let Database;
-try {
-  Database = require('better-sqlite3');
-} catch {
-  console.error('better-sqlite3 is not installed in APP_DIR.');
-  process.exit(1);
-}
+  const Database = require('better-sqlite3');
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT UNIQUE NOT NULL,
+      username TEXT UNIQUE,
+      full_name TEXT NOT NULL DEFAULT '',
+      surname TEXT NOT NULL DEFAULT '',
+      hash TEXT NOT NULL,
+      email_verified INTEGER NOT NULL DEFAULT 0,
+      otp_code_hash TEXT,
+      otp_expires_at TEXT,
+      otp_attempts INTEGER NOT NULL DEFAULT 0,
+      otp_last_sent_at TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique
+      ON users(LOWER(username)) WHERE username IS NOT NULL;
+  `);
 
-const db = new Database(dbPath);
-db.exec(`
-  CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    email TEXT UNIQUE NOT NULL,
-    username TEXT UNIQUE,
-    full_name TEXT NOT NULL DEFAULT '',
-    surname TEXT NOT NULL DEFAULT '',
-    hash TEXT NOT NULL,
-    email_verified INTEGER NOT NULL DEFAULT 0,
-    otp_code_hash TEXT,
-    otp_expires_at TEXT,
-    otp_attempts INTEGER NOT NULL DEFAULT 0,
-    otp_last_sent_at TEXT,
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP
-  );
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique
-    ON users(LOWER(username)) WHERE username IS NOT NULL;
-`);
-
-let passwordHash;
-try {
-  const bcrypt = require('bcryptjs');
-  passwordHash = bcrypt.hashSync(plainPass, 10);
-} catch {
-  try {
-    const bcrypt = require('bcrypt');
-    passwordHash = bcrypt.hashSync(plainPass, 10);
-  } catch {
-    const crypto = require('crypto');
-    const salt = crypto.randomBytes(16).toString('hex');
-    passwordHash = `${salt}:${crypto.scryptSync(plainPass, salt, 64).toString('hex')}`;
+  const candidatePaths = [
+    path.join(appDir, 'src/services/authService.js'),
+    path.join(appDir, 'services/authService.js'),
+    path.join(appDir, 'backend/src/services/authService.js')
+  ];
+  const authServicePath = candidatePaths.find((p) => fs.existsSync(p));
+  if (!authServicePath) {
+    console.error('Could not locate authService.js in', appDir);
+    process.exit(1);
   }
-}
 
-const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(email);
-if (existing) {
-  db.prepare(`
-    UPDATE users
-    SET username = 'admin', full_name = 'admin', surname = 'admin', hash = ?, email_verified = 1
-    WHERE id = ?
-  `).run(passwordHash, existing.id);
-} else {
-  db.prepare(`
-    INSERT INTO users (email, username, full_name, surname, hash, email_verified)
-    VALUES (?, 'admin', 'admin', 'admin', ?, 1)
-  `).run(email, passwordHash);
-}
-db.close();
+  const { hashPassword } = require(authServicePath);
+  const passwordHash = await hashPassword(plainPass);
+
+  const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(email);
+  if (existing) {
+    db.prepare(`
+      UPDATE users
+      SET username = 'admin', full_name = 'admin', surname = 'admin', hash = ?, email_verified = 1
+      WHERE id = ?
+    `).run(passwordHash, existing.id);
+  } else {
+    db.prepare(`
+      INSERT INTO users (email, username, full_name, surname, hash, email_verified)
+      VALUES (?, 'admin', 'admin', 'admin', ?, 1)
+    `).run(email, passwordHash);
+  }
+  db.close();
+})().catch((err) => {
+  console.error('Failed to seed personal admin account:', err);
+  process.exit(1);
+});
 NODE_EOF
 
   log_success "Personal account written to ${DB_FILE}."

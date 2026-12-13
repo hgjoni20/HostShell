@@ -250,7 +250,7 @@ if (!userCols.includes('otp_last_sent_at')) {
 
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(LOWER(username)) WHERE username IS NOT NULL');
 
-// Default user seeding is handled by install.sh (or user registration), never here.
+// User seeding is handled by install.sh (personal mode) or user registration (multiuser mode).
 enforceDbPermissions();
 
 function vacuumInto(targetPath) {
