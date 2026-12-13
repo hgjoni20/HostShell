@@ -38,6 +38,10 @@ const { DB_SEED_STAGING_DIR } = require('../services/dbProvisionService');
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{1,28}[a-z0-9]$/;
 
+function isRegistrationDisabled() {
+    return process.env.PERSONAL_MODE === 'true' || process.env.ALLOW_REGISTRATION === 'false';
+}
+
 function normalizeEmail(raw) {
     return String(raw || '').trim().toLowerCase();
 }
@@ -96,7 +100,7 @@ function removePathIfSafe(targetPath, allowedRoot) {
 
 async function register(req, res, next) {
     try {
-        if (process.env.ALLOW_REGISTRATION === 'false') {
+        if (isRegistrationDisabled()) {
             return res.status(403).json({
                 success: false,
                 error: 'New account registration is disabled on this server.'
@@ -158,6 +162,13 @@ async function register(req, res, next) {
 
 async function verifyEmail(req, res, next) {
     try {
+        if (isRegistrationDisabled()) {
+            return res.status(403).json({
+                success: false,
+                error: 'Email verification registration flow is disabled on this server.'
+            });
+        }
+
         const email = normalizeEmail(req.body?.email);
         const code = String(req.body?.code || '').trim();
 
@@ -227,6 +238,13 @@ async function verifyEmail(req, res, next) {
 
 async function resendCode(req, res, next) {
     try {
+        if (isRegistrationDisabled()) {
+            return res.status(403).json({
+                success: false,
+                error: 'Verification code resend is disabled on this server.'
+            });
+        }
+
         const email = normalizeEmail(req.body?.email);
         if (!email || !EMAIL_REGEX.test(email)) {
             return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
