@@ -43,15 +43,15 @@ APP_USER="$CODE_OWNER"
 apply_data_ownership() {
   mkdir -p "$DATA_DIR"
   chown -R "${CODE_OWNER}:${CODE_GROUP}" "$DATA_DIR"
-  chmod 775 "$DATA_DIR"
+  chmod 700 "$DATA_DIR"
   if [[ -f "$DB_FILE" ]]; then
     chown "${CODE_OWNER}:${CODE_GROUP}" "$DB_FILE"
-    chmod 664 "$DB_FILE"
+    chmod 600 "$DB_FILE"
   fi
   for wal_part in "${DB_FILE}-wal" "${DB_FILE}-shm"; do
     if [[ -f "$wal_part" ]]; then
       chown "${CODE_OWNER}:${CODE_GROUP}" "$wal_part" || true
-      chmod 664 "$wal_part" || true
+      chmod 600 "$wal_part" || true
     fi
   done
 }

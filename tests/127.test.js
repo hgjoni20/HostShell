@@ -2,11 +2,19 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
 
+const { db } = require('../src/services/db/connection');
 const {
     prepareDeploymentAtomic,
     getProjectByName,
     deleteProjectByNameForUser
 } = require('../src/services/db/projectRepo');
+
+test.beforeEach(() => {
+    db.prepare(`
+        INSERT OR IGNORE INTO users (id, email, username, full_name, surname, hash, email_verified)
+        VALUES (1, 'test-admin@hostshell.local', 'testadmin', 'Test', 'Admin', '!TEST_HASH', 1)
+    `).run();
+});
 
 function buildRecord(serviceName, userId, plan, hostPort) {
     return {

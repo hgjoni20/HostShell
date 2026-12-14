@@ -1,11 +1,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const path = require('path');
 
 const { DATA_DIR, DB_PATH, enforceDbPermissions } = require('../src/services/db/connection');
 
-test('DATA_DIR has 0700 permissions and minipaas.db (+wal/shm) have 0600 permissions', () => {
+test('DATA_DIR has 0700 permissions and hostshell.db (+wal/shm) have 0600 permissions', () => {
     if (process.platform === 'win32') return;
+
+    if (!process.env.DB_PATH && !process.env.DB_FILE && !process.env.SQLITE_DB_PATH) {
+        assert.equal(path.basename(DB_PATH), 'hostshell.db');
+    }
 
     enforceDbPermissions();
 

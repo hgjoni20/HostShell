@@ -36,7 +36,7 @@ function enforceDbPermissions() {
                     fs.chownSync(DATA_DIR, ownerIds.uid, ownerIds.gid);
                 } catch (_) {}
             }
-            fs.chmodSync(DATA_DIR, 0o775);
+            fs.chmodSync(DATA_DIR, 0o700);
         }
         for (const filePath of [DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`]) {
             if (fs.existsSync(filePath)) {
@@ -45,14 +45,14 @@ function enforceDbPermissions() {
                         fs.chownSync(filePath, ownerIds.uid, ownerIds.gid);
                     } catch (_) {}
                 }
-                fs.chmodSync(filePath, 0o664);
+                fs.chmodSync(filePath, 0o600);
             }
         }
     } catch (_) {}
 }
 
 if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o775 });
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 }
 
 const db = new Database(DB_PATH);

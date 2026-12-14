@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { db } = require('../src/services/db/connection');
 const {
     prepareDeploymentAtomic,
     getProjectsByUser,
@@ -7,6 +8,13 @@ const {
     renameProjectAtomic,
     deleteProjectByNameForUser
 } = require('../src/services/dbService');
+
+test.beforeEach(() => {
+    db.prepare(`
+        INSERT OR IGNORE INTO users (id, email, username, full_name, surname, hash, email_verified)
+        VALUES (1, 'test-admin@hostshell.local', 'testadmin', 'Test', 'Admin', '!TEST_HASH', 1)
+    `).run();
+});
 
 test('DB Lifecycle: unique port allocation, secret masking, and atomic rename', () => {
     const p1 = `test-proj-a-${Date.now().toString(36)}`;

@@ -7,6 +7,7 @@ const Module = require('node:module');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const express = require('express');
+const { db } = require('../src/services/db/connection');
 const { proxyToService } = require('../src/services/proxyService');
 const {
     prepareDeploymentAtomic,
@@ -16,6 +17,13 @@ const {
 const { stageDatabaseSeedFile } = require('../src/services/dbProvisionService');
 
 const gitServicePath = require.resolve('../src/services/gitService');
+
+test.beforeEach(() => {
+    db.prepare(`
+        INSERT OR IGNORE INTO users (id, email, username, full_name, surname, hash, email_verified)
+        VALUES (1, 'test-admin@hostshell.local', 'testadmin', 'Test', 'Admin', '!TEST_HASH', 1)
+    `).run();
+});
 
 test('[SECURITY #2 & #11] Proxy /preview/:name strips auth headers and enforces 503 Maintenance', async (t) => {
     let receivedHeaders = {};
