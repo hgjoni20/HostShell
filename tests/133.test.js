@@ -16,6 +16,13 @@ const {
     getImportJobStatus
 } = require('../src/services/dbProvision/seedImport');
 
+test.beforeEach(() => {
+    db.prepare(`
+        INSERT OR IGNORE INTO users (id, email, username, full_name, surname, hash, email_verified)
+        VALUES (1, 'test-admin@hostshell.local', 'testadmin', 'Test', 'Admin', '!TEST_HASH', 1)
+    `).run();
+});
+
 test('appendBuildLog truncates projects.build_logs to MAX_BUILD_LOG_BYTES (32 KB)', () => {
     const serviceName = `logcap-${crypto.randomBytes(4).toString('hex')}`;
     const now = new Date().toISOString();
