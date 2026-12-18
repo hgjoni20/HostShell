@@ -16,11 +16,29 @@ const DATA_DIR = path.dirname(DB_PATH);
 
 function resolveCodeOwnerIds() {
     if (process.platform === 'win32') return null;
+
+    const envUid = Number(process.env.DB_OWNER_UID);
+    const envGid = Number(process.env.DB_OWNER_GID);
+    if (
+        process.env.DB_OWNER_UID !== undefined &&
+        process.env.DB_OWNER_GID !== undefined &&
+        Number.isInteger(envUid) && envUid >= 0 &&
+        Number.isInteger(envGid) && envGid >= 0
+    ) {
+        return { uid: envUid, gid: envGid };
+    }
+
     try {
         const appRoot = path.resolve(__dirname, '../../../');
-        const st = fs.statSync(appRoot);
-        if (typeof st.uid === 'number' && typeof st.gid === 'number') {
-            return { uid: st.uid, gid: st.gid };
+        const appStat = fs.statSync(appRoot);
+        if (appStat.uid === 0 && fs.existsSync(DATA_DIR)) {
+            const dataStat = fs.statSync(DATA_DIR);
+            if (typeof dataStat.uid === 'number' && typeof dataStat.gid === 'number') {
+                return { uid: dataStat.uid, gid: dataStat.gid };
+            }
+        }
+        if (typeof appStat.uid === 'number' && typeof appStat.gid === 'number') {
+            return { uid: appStat.uid, gid: appStat.gid };
         }
     } catch (_) {}
     return null;
