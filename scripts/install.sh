@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ==========================================
-# HostShell - Automated Setup Script
+# HostShell - Automated Setup Script (FHS)
 # Supported OS: Debian 12+ / Ubuntu 22.04+
 # ==========================================
 
@@ -24,20 +24,41 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ "$(basename "$SCRIPT_DIR")" == "scripts" && -f "${SCRIPT_DIR}/../package.json" ]]; then
-  APP_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+  SOURCE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 else
-  APP_DIR="$SCRIPT_DIR"
+  SOURCE_DIR="$SCRIPT_DIR"
 fi
 
-# Resolve codebase owner/group (or SUDO_USER fallback) so /data matches the code owner
-CODE_OWNER="$(stat -c '%U' "$APP_DIR" 2>/dev/null || echo "")"
-CODE_GROUP="$(stat -c '%G' "$APP_DIR" 2>/dev/null || echo "")"
-if [[ -z "$CODE_OWNER" || "$CODE_OWNER" == "UNKNOWN" ]]; then
+# FHS Paths
+SERVICE_NAME="hostshell.service"
+INSTALL_DIR="/opt/hostshell"
+CONFIG_DIR="/etc/hostshell"
+ENV_FILE="${CONFIG_DIR}/.env"
+CLI_BIN="/usr/local/bin/hostshell"
+
+VAR_LIB_DIR="/var/lib/hostshell"
+DATA_DIR="${VAR_LIB_DIR}/data"
+DB_FILE="${DATA_DIR}/hostshell.db"
+SQLITE_DIR="${VAR_LIB_DIR}/service-dbs"
+BACKUP_DIR="${VAR_LIB_DIR}/backups"
+SERVICES_BACKUP_DIR="${VAR_LIB_DIR}/services-backups"
+STATIC_DIR="${VAR_LIB_DIR}/static"
+BUILDS_DIR="${VAR_LIB_DIR}/builds"
+
+CADDY_CONF_DIR="/etc/caddy/conf.d"
+DOCKER_NET="hostshell-net"
+
+# Resolve codebase owner/group (preserving uid:gid for /var/lib/hostshell/data)
+CODE_OWNER="$(stat -c '%U' "$SOURCE_DIR" 2>/dev/null || echo "")"
+CODE_GROUP="$(stat -c '%G' "$SOURCE_DIR" 2>/dev/null || echo "")"
+if [[ -z "$CODE_OWNER" || "$CODE_OWNER" == "UNKNOWN" || ( "$CODE_OWNER" == "root" && -n "${SUDO_USER:-}" ) ]]; then
   CODE_OWNER="${SUDO_USER:-root}"
 fi
-if [[ -z "$CODE_GROUP" || "$CODE_GROUP" == "UNKNOWN" ]]; then
+if [[ -z "$CODE_GROUP" || "$CODE_GROUP" == "UNKNOWN" || "$CODE_OWNER" == "${SUDO_USER:-}" ]]; then
   CODE_GROUP="$(id -gn "$CODE_OWNER" 2>/dev/null || echo "root")"
 fi
+CODE_OWNER_UID="$(id -u "$CODE_OWNER" 2>/dev/null || echo "0")"
+CODE_OWNER_GID="$(id -g "$CODE_OWNER" 2>/dev/null || echo "0")"
 APP_USER="$CODE_OWNER"
 
 apply_data_ownership() {
@@ -56,18 +77,6 @@ apply_data_ownership() {
   done
 }
 
-SERVICE_NAME="hostshell.service"
-DATA_DIR="${APP_DIR}/data"
-DB_FILE="${DATA_DIR}/hostshell.db"
-VAR_LIB_DIR="/var/lib/hostshell"
-SQLITE_DIR="${VAR_LIB_DIR}/service-dbs"
-BACKUP_DIR="${VAR_LIB_DIR}/backups"
-SERVICES_BACKUP_DIR="${VAR_LIB_DIR}/services-backups"
-STATIC_DIR="${VAR_LIB_DIR}/static"
-BUILDS_DIR="${APP_DIR}/builds"
-CADDY_CONF_DIR="/etc/caddy/conf.d"
-DOCKER_NET="hostshell-net"
-
 echo -e "${GREEN}"
 echo "=========================================="
 echo "         HostShell Setup Wizard           "
@@ -78,7 +87,7 @@ echo -e "${NC}"
 log_info "Installing base system packages..."
 apt-get update -y
 apt-get install -y \
-  curl git ca-certificates gnupg lsb-release \
+  curl git rsync ca-certificates gnupg lsb-release \
   build-essential python3 sqlite3 openssl gzip
 
 # 2. Node.js (skip if already installed with v18+)
@@ -132,16 +141,51 @@ if systemctl is-active --quiet caddy; then
   systemctl reload caddy
 fi
 
-# 5. HostShell directories & permissions
-log_info "Creating HostShell data, build, static, and backup directories..."
+# Stop existing service before syncing files or migrating SQLite
+if systemctl is-active --quiet "$SERVICE_NAME"; then
+  log_info "Stopping running ${SERVICE_NAME} before deployment/migration..."
+  systemctl stop "$SERVICE_NAME"
+fi
+
+# 5. Deploy application runtime into /opt/hostshell
+log_info "Syncing HostShell runtime files to ${INSTALL_DIR}..."
+mkdir -p "$INSTALL_DIR"
+if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
+  rsync -a --delete \
+    --exclude='.git/' \
+    --exclude='.env' \
+    --exclude='data/' \
+    --exclude='builds/' \
+    --exclude='node_modules/' \
+    "${SOURCE_DIR}/" "${INSTALL_DIR}/"
+fi
+chown -R root:root "$INSTALL_DIR"
+chmod +x "${INSTALL_DIR}/"*.sh "${INSTALL_DIR}/scripts/"*.sh 2>/dev/null || true
+log_success "Application files synced to ${INSTALL_DIR}."
+
+# 6. HostShell FHS directories, permissions & legacy DB migration
+log_info "Creating HostShell FHS directories under ${VAR_LIB_DIR}..."
 mkdir -p "$DATA_DIR" "$SQLITE_DIR" "$BACKUP_DIR" "$SERVICES_BACKUP_DIR" "$BUILDS_DIR" "$STATIC_DIR"
 chown -R root:root "$VAR_LIB_DIR"
 chmod 755 "$VAR_LIB_DIR" "$SQLITE_DIR" "$BUILDS_DIR" "$STATIC_DIR"
 chmod 700 "$BACKUP_DIR" "$SERVICES_BACKUP_DIR"
-apply_data_ownership
-log_success "Directories created (${DATA_DIR} owned by ${CODE_OWNER}:${CODE_GROUP})."
 
-# 6. Dedicated Docker network
+LEGACY_DB="${SOURCE_DIR}/data/hostshell.db"
+if [[ "$SOURCE_DIR" != "$INSTALL_DIR" && -f "$LEGACY_DB" && ! -f "$DB_FILE" ]]; then
+  log_info "Migrating existing database from ${LEGACY_DB} to ${DB_FILE}..."
+  sqlite3 "$LEGACY_DB" ".backup '${DB_FILE}'"
+  INTEGRITY="$(sqlite3 "$DB_FILE" "PRAGMA integrity_check;" 2>/dev/null || echo "failed")"
+  if [[ "$INTEGRITY" != "ok" ]]; then
+    rm -f "$DB_FILE"
+    log_error "Migrated database failed integrity check (${INTEGRITY}). Original untouched at ${LEGACY_DB}."
+  fi
+  log_success "Database migrated cleanly (integrity: ok). Original kept at ${LEGACY_DB}."
+fi
+
+apply_data_ownership
+log_success "Directories configured (${DATA_DIR} owned by ${CODE_OWNER}:${CODE_GROUP})."
+
+# 7. Dedicated Docker network
 if ! docker network inspect "$DOCKER_NET" >/dev/null 2>&1; then
   log_info "Creating Docker network '${DOCKER_NET}'..."
   docker network create "$DOCKER_NET"
@@ -150,7 +194,7 @@ else
   log_success "Network '${DOCKER_NET}' already exists."
 fi
 
-# 7. Server IP, Mode (Personal / Multi-User) & .env configuration
+# 8. Server IP, Mode (Personal / Multi-User) & /etc/hostshell/.env configuration
 DETECTED_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo ""
 read -rp "Enter Server IP [${DETECTED_IP:-127.0.0.1}]: " INPUT_IP
@@ -200,14 +244,21 @@ if [[ "$APP_MODE" == "multiuser" ]]; then
   SMTP_FROM="${INPUT_SMTP_FROM:-${SMTP_USER:-noreply@${BASE_DOMAIN}}}"
 fi
 
-ENV_FILE="${APP_DIR}/.env"
+mkdir -p "$CONFIG_DIR"
+chown root:root "$CONFIG_DIR"
+chmod 700 "$CONFIG_DIR"
+
+LEGACY_ENV="${SOURCE_DIR}/.env"
 if [[ ! -f "$ENV_FILE" ]]; then
-  if [[ -f "${APP_DIR}/.env.example" ]]; then
-    cp "${APP_DIR}/.env.example" "$ENV_FILE"
-    log_success "Created .env from .env.example."
+  if [[ "$SOURCE_DIR" != "$INSTALL_DIR" && -f "$LEGACY_ENV" ]]; then
+    cp "$LEGACY_ENV" "$ENV_FILE"
+    log_success "Migrated existing .env from ${LEGACY_ENV} to ${ENV_FILE}."
+  elif [[ -f "${INSTALL_DIR}/.env.example" ]]; then
+    cp "${INSTALL_DIR}/.env.example" "$ENV_FILE"
+    log_success "Created ${ENV_FILE} from .env.example."
   else
     touch "$ENV_FILE"
-    log_warn ".env.example not found; created a fresh .env file."
+    log_warn ".env.example not found; created a fresh ${ENV_FILE}."
   fi
 fi
 chown root:root "$ENV_FILE"
@@ -230,8 +281,10 @@ is_missing_or_placeholder() {
 set_env_var() {
   local key="$1"
   local val="$2"
+  local escaped_val
+  escaped_val="$(printf '%s' "$val" | sed -e 's/[\\&|]/\\&/g')"
   if grep -qE "^#?\s*${key}=" "$ENV_FILE"; then
-    sed -i "s|^#\?\s*${key}=.*|${key}=${val}|" "$ENV_FILE"
+    sed -i "s|^#\?\s*${key}=.*|${key}=${escaped_val}|" "$ENV_FILE"
   else
     echo "${key}=${val}" >> "$ENV_FILE"
   fi
@@ -242,7 +295,7 @@ if is_missing_or_placeholder "$EXISTING_ADMIN_KEY"; then
   set_env_var "ADMIN_API_KEY" "$(openssl rand -hex 32)"
   log_success "Generated new ADMIN_API_KEY."
 else
-  log_info "Preserving existing ADMIN_API_KEY in .env."
+  log_info "Preserving existing ADMIN_API_KEY in ${ENV_FILE}."
 fi
 
 EXISTING_OTP_SECRET="$(get_env_var "OTP_SECRET")"
@@ -250,7 +303,7 @@ if is_missing_or_placeholder "$EXISTING_OTP_SECRET"; then
   set_env_var "OTP_SECRET" "$(openssl rand -hex 32)"
   log_success "Generated new OTP_SECRET."
 else
-  log_info "Preserving existing OTP_SECRET in .env."
+  log_info "Preserving existing OTP_SECRET in ${ENV_FILE}."
 fi
 
 set_env_var "NODE_ENV" "production"
@@ -267,6 +320,8 @@ set_env_var "SKIP_DEFAULT_USER_SEED" "true"
 set_env_var "DB_PATH" "$DB_FILE"
 set_env_var "DB_FILE" "$DB_FILE"
 set_env_var "SQLITE_DB_PATH" "$DB_FILE"
+set_env_var "DB_OWNER_UID" "$CODE_OWNER_UID"
+set_env_var "DB_OWNER_GID" "$CODE_OWNER_GID"
 set_env_var "ENABLE_CADDY" "true"
 set_env_var "CADDY_IN_DOCKER" "false"
 set_env_var "CADDY_CONF_DIR" "$CADDY_CONF_DIR"
@@ -286,7 +341,7 @@ if [[ "$APP_MODE" == "multiuser" ]]; then
   set_env_var "SMTP_FROM" "$SMTP_FROM"
 fi
 
-# 8. Optional PostgreSQL container
+# 9. Optional PostgreSQL container
 PG_ENABLED="no"
 PG_PASS=""
 echo ""
@@ -318,7 +373,7 @@ if [[ "$INSTALL_PG" =~ ^[Yy]$ ]]; then
   fi
 fi
 
-# 9. Optional MySQL container
+# 10. Optional MySQL container
 MYSQL_ENABLED="no"
 MYSQL_PASS=""
 echo ""
@@ -349,15 +404,20 @@ if [[ "$INSTALL_MYSQL" =~ ^[Yy]$ ]]; then
   fi
 fi
 
+chown root:root "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 
-# 10. Install Node.js dependencies
-log_info "Installing npm dependencies in ${APP_DIR}..."
-cd "$APP_DIR"
-npm install --omit=dev
+# 11. Install production Node.js dependencies in /opt/hostshell
+log_info "Installing production npm dependencies in ${INSTALL_DIR}..."
+cd "$INSTALL_DIR"
+if [[ -f "${INSTALL_DIR}/package-lock.json" ]]; then
+  npm ci --omit=dev
+else
+  npm install --omit=dev
+fi
 log_success "npm dependencies installed."
 
-# 11. Initialize hostshell.db & seed personal admin if personal mode selected
+# 12. Initialize hostshell.db & seed personal admin if personal mode selected
 PERSONAL_EMAIL="admin@hostshell.local"
 PERSONAL_PASS=""
 
@@ -365,7 +425,7 @@ if [[ "$APP_MODE" == "personal" ]]; then
   PERSONAL_PASS="$(node -e 'const c="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"; const r=require("crypto"); let s=""; for(let i=0;i<8;i++) s+=c[r.randomInt(0,c.length)]; console.log(s);')"
   log_info "Initializing database '${DB_FILE}' and writing personal account '${PERSONAL_EMAIL}'..."
 
-  node - "$APP_DIR" "$DB_FILE" "$PERSONAL_EMAIL" "$PERSONAL_PASS" <<'NODE_EOF'
+  node - "$INSTALL_DIR" "$DB_FILE" "$PERSONAL_EMAIL" "$PERSONAL_PASS" <<'NODE_EOF'
 const fs = require('fs');
 const path = require('path');
 
@@ -375,6 +435,8 @@ const path = require('path');
 
   const Database = require('better-sqlite3');
   const db = new Database(dbPath);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -431,10 +493,96 @@ NODE_EOF
   log_success "Personal account written to ${DB_FILE}."
 fi
 
-# Re-apply /data ownership after DB creation so it matches CODE_OWNER:CODE_GROUP
 apply_data_ownership
 
-# 12. Create and start systemd service (hostshell.service)
+# 13. Install global CLI wrapper (/usr/local/bin/hostshell)
+log_info "Installing CLI wrapper at ${CLI_BIN}..."
+cat <<'EOF' > "$CLI_BIN"
+#!/usr/bin/env bash
+set -euo pipefail
+
+SERVICE_NAME="hostshell.service"
+INSTALL_DIR="/opt/hostshell"
+
+require_root() {
+  if [[ "$EUID" -ne 0 ]]; then
+    echo "This command must be run as root (try: sudo hostshell ${1:-})" >&2
+    exit 1
+  fi
+}
+
+find_script() {
+  local name="$1"
+  if [[ -x "${INSTALL_DIR}/${name}" ]]; then
+    echo "${INSTALL_DIR}/${name}"
+  elif [[ -x "${INSTALL_DIR}/scripts/${name}" ]]; then
+    echo "${INSTALL_DIR}/scripts/${name}"
+  else
+    return 1
+  fi
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  status)
+    systemctl status "$SERVICE_NAME" --no-pager "$@"
+    ;;
+  logs)
+    if [[ "$#" -eq 0 ]]; then
+      journalctl -u "$SERVICE_NAME" -f
+    else
+      journalctl -u "$SERVICE_NAME" "$@"
+    fi
+    ;;
+  start|stop|restart)
+    require_root "$cmd"
+    systemctl "$cmd" "$SERVICE_NAME"
+    ;;
+  update)
+    require_root "update"
+    if script_path="$(find_script "update.sh")"; then
+      exec "$script_path" "$@"
+    else
+      echo "Update script not found in ${INSTALL_DIR}." >&2
+      echo "Pull the latest repository and re-run: sudo ./install.sh" >&2
+      exit 1
+    fi
+    ;;
+  uninstall)
+    require_root "uninstall"
+    if script_path="$(find_script "uninstall.sh")"; then
+      exec "$script_path" "$@"
+    else
+      echo "Uninstall script not found in ${INSTALL_DIR}." >&2
+      exit 1
+    fi
+    ;;
+  help|-h|--help)
+    cat <<USAGE
+Usage: hostshell <command>
+
+Commands:
+  status              Show systemd service status
+  logs [args...]      Stream live logs (or pass journalctl flags)
+  start|stop|restart  Control the hostshell service (requires sudo)
+  update              Run HostShell updater (requires sudo)
+  uninstall           Run HostShell uninstaller (requires sudo)
+USAGE
+    ;;
+  *)
+    echo "Unknown command: ${cmd}" >&2
+    echo "Run 'hostshell help' for usage." >&2
+    exit 1
+    ;;
+esac
+EOF
+chown root:root "$CLI_BIN"
+chmod 755 "$CLI_BIN"
+log_success "CLI wrapper installed at ${CLI_BIN}."
+
+# 14. Create and start systemd service (hostshell.service)
 log_info "Configuring systemd service '${SERVICE_NAME}'..."
 cat <<EOF > "/etc/systemd/system/${SERVICE_NAME}"
 [Unit]
@@ -444,9 +592,9 @@ Requires=docker.service
 
 [Service]
 Type=simple
-WorkingDirectory=${APP_DIR}
+WorkingDirectory=${INSTALL_DIR}
 EnvironmentFile=${ENV_FILE}
-ExecStart=$(command -v node) ${APP_DIR}/server.js
+ExecStart=$(command -v node) ${INSTALL_DIR}/server.js
 Restart=always
 RestartSec=5
 User=root
@@ -467,11 +615,11 @@ echo -e "${GREEN}==========================================${NC}"
 echo "Dashboard URL    : http://${SERVER_IP}:4000"
 echo "Base Domain      : ${BASE_DOMAIN}"
 echo "App Mode         : ${APP_MODE}"
-echo "Database File    : ${DB_FILE} (owner: ${CODE_OWNER}:${CODE_GROUP})"
-echo "App Directory    : ${APP_DIR}"
-echo "Environment File : ${ENV_FILE}"
-echo "Service Status   : systemctl status hostshell"
-echo "Live Logs        : journalctl -u hostshell -f"
+echo "Runtime Dir      : ${INSTALL_DIR}"
+echo "Config File      : ${ENV_FILE} (root:root 0600)"
+echo "Database File    : ${DB_FILE} (${CODE_OWNER}:${CODE_GROUP} 0600)"
+echo "Persistent Data  : ${VAR_LIB_DIR}"
+echo "CLI Entrypoint   : hostshell status | logs | update | uninstall"
 
 if [[ "$APP_MODE" == "personal" ]]; then
   echo ""
@@ -486,13 +634,13 @@ fi
 
 if [[ "$PG_ENABLED" == "yes" && -n "$PG_PASS" ]]; then
   echo ""
-  echo -e "${YELLOW}[PostgreSQL Credentials - saved to .env]${NC}"
+  echo -e "${YELLOW}[PostgreSQL Credentials - saved to ${ENV_FILE}]${NC}"
   echo "  Container/Host: hostshell-postgres | Port: 5432 | User: postgres | Pass: ${PG_PASS}"
 fi
 
 if [[ "$MYSQL_ENABLED" == "yes" && -n "$MYSQL_PASS" ]]; then
   echo ""
-  echo -e "${YELLOW}[MySQL Credentials - saved to .env]${NC}"
+  echo -e "${YELLOW}[MySQL Credentials - saved to ${ENV_FILE}]${NC}"
   echo "  Container/Host: hostshell-mysql | Port: 3306 | User: root | Pass: ${MYSQL_PASS}"
 fi
 echo ""
