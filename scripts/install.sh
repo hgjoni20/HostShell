@@ -157,6 +157,9 @@ if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
     --exclude='data/' \
     --exclude='builds/' \
     --exclude='node_modules/' \
+    --exclude='docs/' \
+    --exclude='tests/' \
+    --exclude='scripts/smoke-test.js' \
     "${SOURCE_DIR}/" "${INSTALL_DIR}/"
 fi
 chown -R root:root "$INSTALL_DIR"
