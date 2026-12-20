@@ -4,17 +4,16 @@
   "description": "HostShell backend engine PaaS",
   "main": "server.js",
   "license": "PolyForm-Noncommercial-1.0.0",
-"scripts": {
-  "start": "node server.js",
-  "test": "node --test --test-concurrency=1 --test-reporter=./tests/reporter.js tests/*.test.js",
-  "test:raw": "node --test --test-concurrency=1 tests/*.test.js",
-  "smoke": "node scripts/smoke-test.js"
-},
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test --test-concurrency=1 --test-reporter=./tests/reporter.js tests/*.test.js",
+    "test:raw": "node --test --test-concurrency=1 tests/*.test.js",
+    "smoke": "node scripts/smoke-test.js"
+  },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
     "cors": "^2.8.5",
-    "dockerode": "^4.0.2",
-    "express": "^4.22.3",
-    "simple-git": "^3.25.0"
+    "dockerode": "^5.0.1",
+    "express": "^4.22.3"
   }
 }
