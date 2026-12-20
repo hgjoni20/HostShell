@@ -425,7 +425,17 @@ if [[ "$APP_MODE" == "personal" ]]; then
   PERSONAL_PASS="$(node -e 'const c="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"; const r=require("crypto"); let s=""; for(let i=0;i<8;i++) s+=c[r.randomInt(0,c.length)]; console.log(s);')"
   log_info "Initializing database '${DB_FILE}' and writing personal account '${PERSONAL_EMAIL}'..."
 
-  node - "$INSTALL_DIR" "$DB_FILE" "$PERSONAL_EMAIL" "$PERSONAL_PASS" <<'NODE_EOF'
+  env -i \
+    PATH="$PATH" \
+    HOME="${HOME:-/root}" \
+    NODE_ENV="production" \
+    SKIP_DEFAULT_USER_SEED="true" \
+    DB_PATH="$DB_FILE" \
+    DB_FILE="$DB_FILE" \
+    SQLITE_DB_PATH="$DB_FILE" \
+    DB_OWNER_UID="$CODE_OWNER_UID" \
+    DB_OWNER_GID="$CODE_OWNER_GID" \
+    node - "$INSTALL_DIR" "$DB_FILE" "$PERSONAL_EMAIL" "$PERSONAL_PASS" <<'NODE_EOF'
 const fs = require('fs');
 const path = require('path');
 
@@ -433,8 +443,23 @@ const path = require('path');
   const [appDir, dbPath, email, plainPass] = process.argv.slice(2);
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
+  const candidatePaths = [
+    path.join(appDir, 'src/services/authService.js'),
+    path.join(appDir, 'services/authService.js'),
+    path.join(appDir, 'backend/src/services/authService.js')
+  ];
+  const authServicePath = candidatePaths.find((p) => fs.existsSync(p));
+  if (!authServicePath) {
+    console.error('Could not locate authService.js in', appDir);
+    process.exit(1);
+  }
+
+  const { hashPassword } = require(authServicePath);
+  const passwordHash = await hashPassword(plainPass);
+
   const Database = require('better-sqlite3');
   const db = new Database(dbPath);
+  db.pragma('busy_timeout = 5000');
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec(`
@@ -455,20 +480,6 @@ const path = require('path');
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique
       ON users(LOWER(username)) WHERE username IS NOT NULL;
   `);
-
-  const candidatePaths = [
-    path.join(appDir, 'src/services/authService.js'),
-    path.join(appDir, 'services/authService.js'),
-    path.join(appDir, 'backend/src/services/authService.js')
-  ];
-  const authServicePath = candidatePaths.find((p) => fs.existsSync(p));
-  if (!authServicePath) {
-    console.error('Could not locate authService.js in', appDir);
-    process.exit(1);
-  }
-
-  const { hashPassword } = require(authServicePath);
-  const passwordHash = await hashPassword(plainPass);
 
   const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(email);
   if (existing) {
