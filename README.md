@@ -27,14 +27,14 @@ HostShell ships with an automated FHS setup wizard that installs and configures 
 ```bash
 # 1. Clone the repository into a temporary directory
 git clone [https://github.com/hgjoni20/HostShell.git](https://github.com/hgjoni20/HostShell.git)
-cd hostshell
+cd HostShell
 
 # 2. Run the automated FHS setup wizard (as root)
 sudo ./scripts/install.sh
 
 # 3. Once installation completes, safely remove the temporary clone
 cd ..
-rm -rf hostshell
+rm -rf HostShell
 ```
 
 During installation, the wizard prompts for:
@@ -137,27 +137,15 @@ Git Repository ──▶ Clone & SSRF Check ──▶ Static Site ────�
 
 ## Documentation
 
-Detailed operational and architectural guides live under [`docs/`](./docs/). See also:
-
+- [Installation & Modes](./docs/installation.md) — OS prerequisites, `install.sh` walkthrough, `personal` vs `multiuser` setup.
+- [Configuration & `.env` Reference](./docs/configuration.md) — Complete reference for `/etc/hostshell/.env`.
+- [Deploying Static & Dynamic Services](./docs/deployments.md) — Static builds vs. containers, env vars, custom domains, and 503 maintenance mode.
+- [Managed Databases & Seed Imports](./docs/databases.md) — SQLite, PostgreSQL, MySQL provisioning and `.sql` seed rules.
+- [Operations, Backups & CLI](./docs/operations-and-cli.md) — FHS layout, `hostshell` CLI, `update` rollbacks, logs, and `uninstall`.
+- [Architecture & Security Model](./docs/architecture-and-security.md) — Routing flow, `/preview` sandboxing, Git SSRF/TOCTOU protection, and permissions.
 - [Security Policy (`SECURITY.md`)](./SECURITY.md)
 - [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
-## Local Development & Contributing
-
-To run HostShell locally and execute the test suite:
-
-```bash
-git clone [https://github.com/hgjoni20/HostShell.git](https://github.com/hgjoni20/HostShell.git)
-cd hostshell
-npm install
-npm test
-```
-
-Available npm scripts:
-
-- `npm test` — Runs the unit and integration test suite with the custom test reporter.
-- `npm run test:raw` — Runs `node --test` directly without the custom reporter.
-- `npm run smoke` — Runs `scripts/smoke-test.js` against a live HostShell instance with Docker and Caddy (requires `SMOKE_NODE_REPO`, `SMOKE_STATIC_REPO`, and `SMOKE_API_KEY` or `SMOKE_EMAIL`/`SMOKE_PASSWORD`).
 
 Contributions, bug reports, and feature suggestions are welcome via GitHub Issues and Pull Requests. Please report security vulnerabilities privately as outlined in [`SECURITY.md`](./SECURITY.md).
 

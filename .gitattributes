@@ -1,0 +1,11 @@
+# Normalize line endings across platforms
+* text=auto
+*.sh text eol=lf
+*.js text eol=lf
+*.md text eol=lf
+
+# Keep docs/, README.md, LICENSE, SECURITY.md, CHANGELOG.md in GitHub Releases.
+# Exclude CI/internal repo tooling from release tarballs:
+.github export-ignore
+.gitattributes export-ignore
+.gitignore export-ignore
