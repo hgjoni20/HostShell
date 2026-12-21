@@ -22,12 +22,16 @@ if [[ "$EUID" -ne 0 ]]; then
 fi
 
 SERVICE_NAME="hostshell.service"
+SERVICE_USER="hostshell"
+SERVICE_GROUP="hostshell"
 INSTALL_DIR="/opt/hostshell"
 CONFIG_DIR="/etc/hostshell"
 VAR_LIB_DIR="/var/lib/hostshell"
 CLI_BIN="/usr/local/bin/hostshell"
+CADDYFILE="/etc/caddy/Caddyfile"
 CADDY_CONF_DIR="/etc/caddy/conf.d"
 DOCKER_NET="hostshell-net"
+DOCKER_DB_NET="hostshell-db-net"
 
 echo -e "${RED}${BOLD}"
 echo "=========================================================="
@@ -41,7 +45,7 @@ echo "  3. Config dir      : ${CONFIG_DIR} (.env)"
 echo "  4. CLI wrapper     : ${CLI_BIN}"
 echo "  5. Caddy configs   : HostShell site files in ${CADDY_CONF_DIR}"
 echo ""
-echo "Persistent data under ${VAR_LIB_DIR} and database containers will be prompted separately."
+echo "Persistent data under ${VAR_LIB_DIR}, database containers, and user '${SERVICE_USER}' will be prompted separately."
 echo ""
 
 read -rp "Proceed with uninstalling HostShell runtime and config? (y/n): " CONFIRM_RUNTIME
@@ -64,6 +68,9 @@ log_success "Service ${SERVICE_NAME} removed."
 if [[ -d "$CADDY_CONF_DIR" ]]; then
   log_info "Cleaning HostShell Caddy site configs in ${CADDY_CONF_DIR}..."
   find "$CADDY_CONF_DIR" -maxdepth 1 -type f \( -name "*hostshell*" -o -name "*.nip.io.conf" \) -delete 2>/dev/null || true
+  if [[ -f "${CADDYFILE}.bak."* ]]; then
+    log_info "Note: Caddyfile backups exist in /etc/caddy/ (${CADDYFILE}.bak.*); kept for safety."
+  fi
   if command -v caddy >/dev/null 2>&1 && systemctl is-active --quiet caddy; then
     systemctl reload caddy || true
   fi
@@ -78,12 +85,14 @@ rm -rf "$CONFIG_DIR"
 rm -f "$CLI_BIN"
 log_success "Runtime, configuration, and CLI wrapper removed."
 
-# 4. Optional: permanently wipe /var/lib/hostshell and managed DB containers/volumes
+# 4. Optional: permanently wipe /var/lib/hostshell, managed DB containers/volumes, networks, and service user
 echo ""
 echo -e "${RED}${BOLD}[OPTIONAL DATA WIPE]${NC}"
 echo "Persistent data location: ${VAR_LIB_DIR} (hostshell.db, service-dbs, backups, static, builds)"
 echo "Managed DB containers   : hostshell-postgres, hostshell-mysql (and their Docker volumes)"
-read -rp "Do you also want to PERMANENTLY DELETE ${VAR_LIB_DIR} and all managed DB containers/volumes? (y/n): " DELETE_DATA
+echo "Docker networks         : ${DOCKER_NET}, ${DOCKER_DB_NET}"
+echo "System user/group       : ${SERVICE_USER}:${SERVICE_GROUP}"
+read -rp "Do you also want to PERMANENTLY DELETE ${VAR_LIB_DIR}, DB containers/volumes, networks, and user '${SERVICE_USER}'? (y/n): " DELETE_DATA
 
 if [[ "$DELETE_DATA" =~ ^[Yy]$ ]]; then
   read -rp "Type 'DELETE HOSTSHELL' to confirm permanent data deletion: " FINAL_CONFIRM
@@ -105,19 +114,30 @@ if [[ "$DELETE_DATA" =~ ^[Yy]$ ]]; then
         fi
       done
 
-      if docker network inspect "$DOCKER_NET" >/dev/null 2>&1; then
-        log_info "Removing Docker network '${DOCKER_NET}'..."
-        docker network rm "$DOCKER_NET" >/dev/null 2>&1 || log_warn "Network '${DOCKER_NET}' still has active external containers; skipped."
-      fi
+      for net in "$DOCKER_NET" "$DOCKER_DB_NET"; do
+        if docker network inspect "$net" >/dev/null 2>&1; then
+          log_info "Removing Docker network '${net}'..."
+          docker network rm "$net" >/dev/null 2>&1 || log_warn "Network '${net}' still has active external containers; skipped."
+        fi
+      done
     fi
 
     rm -rf "$VAR_LIB_DIR"
     log_success "All persistent data under ${VAR_LIB_DIR} permanently deleted."
+
+    if id "$SERVICE_USER" >/dev/null 2>&1; then
+      log_info "Removing system user '${SERVICE_USER}'..."
+      userdel "$SERVICE_USER" 2>/dev/null || log_warn "Could not remove user '${SERVICE_USER}'."
+    fi
+    if getent group "$SERVICE_GROUP" >/dev/null 2>&1; then
+      groupdel "$SERVICE_GROUP" 2>/dev/null || true
+    fi
+    log_success "System user/group '${SERVICE_USER}:${SERVICE_GROUP}' removed."
   else
-    log_warn "Confirmation text did not match. Kept ${VAR_LIB_DIR} and database containers."
+    log_warn "Confirmation text did not match. Kept ${VAR_LIB_DIR}, database containers, and user '${SERVICE_USER}'."
   fi
 else
-  log_info "Kept persistent data in ${VAR_LIB_DIR} and database containers."
+  log_info "Kept persistent data in ${VAR_LIB_DIR}, database containers, and user '${SERVICE_USER}'."
 fi
 
 echo ""
