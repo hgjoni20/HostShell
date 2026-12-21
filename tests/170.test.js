@@ -26,7 +26,7 @@ test('install.sh and uninstall.sh pass bash syntax check (bash -n)', () => {
     });
 });
 
-test('install.sh implements FHS paths, rsync excludes, safe DB migration, and CLI wrapper', () => {
+test('install.sh implements FHS paths, rsync excludes, safe DB migration, hardened systemd unit, and CLI wrapper', () => {
     const installContent = fs.readFileSync(resolveScriptPath('install.sh'), 'utf8');
 
     // FHS paths
@@ -53,10 +53,16 @@ test('install.sh implements FHS paths, rsync excludes, safe DB migration, and CL
     // WAL enabled during personal seeding
     assert.ok(installContent.includes("db.pragma('journal_mode = WAL');"));
 
-    // systemd unit points to /opt/hostshell and /etc/hostshell/.env
+    // systemd unit points to /opt/hostshell, /etc/hostshell/.env, and hardened non-root service (#190)
     assert.ok(installContent.includes('WorkingDirectory=${INSTALL_DIR}'));
     assert.ok(installContent.includes('EnvironmentFile=${ENV_FILE}'));
-    assert.ok(installContent.includes('ExecStart=$(command -v node) ${INSTALL_DIR}/server.js'));
+    assert.ok(installContent.includes('ExecStart=${SERVICE_NODE_BIN} ${INSTALL_DIR}/server.js'));
+    assert.ok(installContent.includes('User=${SERVICE_USER}'));
+    assert.ok(installContent.includes('Group=${SERVICE_GROUP}'));
+    assert.ok(installContent.includes('NoNewPrivileges=true'));
+    assert.ok(installContent.includes('ProtectSystem=strict'));
+    assert.ok(installContent.includes('ProtectHome=true'));
+    assert.ok(installContent.includes('set_env_var "HOST" "127.0.0.1"'));
 
     // CLI wrapper handles root and scripts/ layouts
     assert.ok(installContent.includes('find_script()'));
