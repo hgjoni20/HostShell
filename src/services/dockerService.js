@@ -1,4 +1,10 @@
-const { docker, COMPUTE_PLANS, checkDockerHealth } = require('./docker/client');
+const {
+    docker,
+    COMPUTE_PLANS,
+    getManagedDbContainerNames,
+    connectContainerToNetwork,
+    checkDockerHealth
+} = require('./docker/client');
 const {
     CONTAINER_HEALTH_MAX_ATTEMPTS,
     CONTAINER_MAX_RESTARTS,
@@ -26,6 +32,8 @@ const {
 module.exports = {
     docker,
     COMPUTE_PLANS,
+    getManagedDbContainerNames,
+    connectContainerToNetwork,
     checkDockerHealth,
     CONTAINER_HEALTH_MAX_ATTEMPTS,
     CONTAINER_MAX_RESTARTS,

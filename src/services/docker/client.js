@@ -13,6 +13,37 @@ const COMPUTE_PLANS = {
     pro: { memoryBytes: 1024 * 1024 * 1024, nanoCpus: 2000000000, pidsLimit: 512 }
 };
 
+function getManagedDbContainerNames() {
+    return new Set(
+        [
+            (process.env.POSTGRES_CONTAINER || 'hostshell-postgres').trim(),
+            (process.env.MYSQL_CONTAINER || 'hostshell-mysql').trim()
+        ].filter(Boolean)
+    );
+}
+
+function countNonManagedDbContainers(containersMap) {
+    const dbNames = getManagedDbContainerNames();
+    return Object.values(containersMap || {}).filter(
+        (entry) => !dbNames.has(entry?.Name)
+    ).length;
+}
+
+async function disconnectManagedDbFromNetwork(network, containersMap, onRaw = () => {}) {
+    const dbNames = getManagedDbContainerNames();
+    for (const [containerId, entry] of Object.entries(containersMap || {})) {
+        if (!dbNames.has(entry?.Name)) continue;
+        try {
+            await network.disconnect({ Container: entry.Name || containerId, Force: true });
+            onRaw(`Detached '${entry.Name || containerId}' from isolated network.`);
+        } catch (err) {
+            if (!err || (err.statusCode !== 404 && !/is not connected|not found/i.test(err.message || ''))) {
+                throw err;
+            }
+        }
+    }
+}
+
 function sanitizeDockerNetworkName(raw) {
     const cleaned = String(raw || '')
         .toLowerCase()
@@ -21,7 +52,12 @@ function sanitizeDockerNetworkName(raw) {
     return cleaned.slice(0, 60) || 'minipaas-iso';
 }
 
-function buildIsolatedNetworkName({ serviceName, userId }) {
+function buildIsolatedNetworkName({ serviceName, userId, forcePerService = false }) {
+    if (forcePerService) {
+        const slug = sanitizeDockerNetworkName(serviceName || 'svc');
+        return sanitizeDockerNetworkName(`hs-s-${slug}`);
+    }
+
     const mode = String(process.env.DOCKER_NETWORK_ISOLATION || 'per-service').trim().toLowerCase();
     if (mode === 'off' || mode === 'shared') {
         return null;
@@ -34,27 +70,79 @@ function buildIsolatedNetworkName({ serviceName, userId }) {
     return sanitizeDockerNetworkName(`hs-s-${slug}`);
 }
 
-async function ensureIsolatedNetwork(networkName, onRaw = () => {}) {
+async function ensureIsolatedNetwork(networkName, onRaw = () => {}, options = {}) {
     if (!networkName) return null;
 
+    const enableIcc = Boolean(options.enableIcc);
+    const desiredIcc = enableIcc ? 'true' : 'false';
+
     const existing = await docker.listNetworks({ filters: { name: [networkName] } });
-    if (Array.isArray(existing) && existing.some((n) => n.Name === networkName)) {
-        return networkName;
+    const match = Array.isArray(existing)
+        ? existing.find((n) => n.Name === networkName)
+        : null;
+
+    if (match) {
+        if (enableIcc && match.Id) {
+            try {
+                const net = docker.getNetwork(match.Id);
+                const details = await net.inspect();
+                const currentIcc = details?.Options?.['com.docker.network.bridge.enable_icc'];
+                const nonDbCount = countNonManagedDbContainers(details?.Containers);
+                if (currentIcc === 'false' && nonDbCount === 0) {
+                    await disconnectManagedDbFromNetwork(net, details?.Containers, onRaw);
+                    await net.remove();
+                    onRaw(`Recreated isolated Docker network '${networkName}' with ICC enabled for managed DB link.`);
+                } else {
+                    return networkName;
+                }
+            } catch (_) {
+                return networkName;
+            }
+        } else {
+            return networkName;
+        }
     }
 
     await docker.createNetwork({
         Name: networkName,
         Driver: 'bridge',
         Options: {
-            'com.docker.network.bridge.enable_icc': 'false'
+            'com.docker.network.bridge.enable_icc': desiredIcc
         },
         Labels: {
             'minipaas.managed': 'true',
             'minipaas.isolated': 'true'
         }
     });
-    onRaw(`Created isolated Docker network: ${networkName}`);
+    onRaw(`Created isolated Docker network: ${networkName} (icc=${desiredIcc})`);
     return networkName;
+}
+
+async function connectContainerToNetwork(networkName, containerName, onRaw = () => {}) {
+    if (!networkName || !containerName) return false;
+
+    const network = docker.getNetwork(networkName);
+    try {
+        const details = await network.inspect();
+        const attached = Object.values(details?.Containers || {});
+        if (attached.some((c) => c?.Name === containerName)) {
+            return true;
+        }
+    } catch (_) {
+        // Proceed to connect attempt directly if inspect is unavailable
+    }
+
+    try {
+        await network.connect({ Container: containerName });
+        onRaw(`Attached '${containerName}' to isolated network '${networkName}'.`);
+        return true;
+    } catch (err) {
+        if (err && /already exists in network/i.test(err.message || '')) {
+            return true;
+        }
+        onRaw(`Failed to attach '${containerName}' to '${networkName}': ${err.message}`);
+        throw err;
+    }
 }
 
 async function removeIsolatedNetwork(networkName, onRaw = () => {}) {
@@ -83,10 +171,11 @@ async function removeIsolatedNetwork(networkName, onRaw = () => {}) {
         return false;
     }
 
-    const attachedContainers = Object.keys(details?.Containers || {});
-    if (attachedContainers.length > 0) {
+    if (countNonManagedDbContainers(details?.Containers) > 0) {
         return false;
     }
+
+    await disconnectManagedDbFromNetwork(network, details?.Containers, onRaw);
 
     try {
         await network.remove();
@@ -119,8 +208,9 @@ async function cleanupOrphanIsolatedNetworks(onRaw = () => {}) {
             throw err;
         }
 
-        const attached = Object.keys(details?.Containers || {});
-        if (attached.length > 0) continue;
+        if (countNonManagedDbContainers(details?.Containers) > 0) continue;
+
+        await disconnectManagedDbFromNetwork(network, details?.Containers, onRaw);
 
         try {
             await network.remove();
@@ -175,8 +265,10 @@ async function resolveDockerNetwork(onRaw = () => {}) {
 module.exports = {
     docker,
     COMPUTE_PLANS,
+    getManagedDbContainerNames,
     buildIsolatedNetworkName,
     ensureIsolatedNetwork,
+    connectContainerToNetwork,
     removeIsolatedNetwork,
     cleanupOrphanIsolatedNetworks,
     checkDockerHealth,

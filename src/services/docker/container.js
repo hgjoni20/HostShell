@@ -4,6 +4,7 @@ const {
     COMPUTE_PLANS,
     buildIsolatedNetworkName,
     ensureIsolatedNetwork,
+    connectContainerToNetwork,
     removeIsolatedNetwork,
     resolveDockerNetwork
 } = require('./client');
@@ -120,6 +121,16 @@ function buildContainerHostConfig({ config = {}, hostPort, dockerNetwork = null 
     return hostConfig;
 }
 
+function resolveManagedDbContainerName(database) {
+    if (database?.engine === 'postgres') {
+        return (process.env.POSTGRES_CONTAINER || 'hostshell-postgres').trim();
+    }
+    if (database?.engine === 'mysql') {
+        return (process.env.MYSQL_CONTAINER || 'hostshell-mysql').trim();
+    }
+    return null;
+}
+
 async function tagImageAsPrevious(sourceImageRef, imageRepo, onRaw = () => {}) {
     if (!sourceImageRef || !imageRepo) return false;
     try {
@@ -173,6 +184,7 @@ function captureContainerSnapshot(info, containerName, previousImageTag) {
 async function rollbackToPreviousContainer(containerName, previousSnapshot, imageRepo, callbacks = {}) {
     const onStep = callbacks.onStep || (() => {});
     const onRaw = callbacks.onRaw || (() => {});
+    const managedDbContainer = callbacks.managedDbContainer || null;
 
     onStep('ROLLBACK', 'New container failed startup; rolling back to previous working version...');
     onRaw(`[ROLLBACK] Removing failed container "${containerName}"...`);
@@ -183,7 +195,10 @@ async function rollbackToPreviousContainer(containerName, previousSnapshot, imag
 
     const netMode = previousSnapshot?.HostConfig?.NetworkMode;
     if (netMode && (netMode.startsWith('hs-s-') || netMode.startsWith('hs-u-'))) {
-        await ensureIsolatedNetwork(netMode, onRaw);
+        await ensureIsolatedNetwork(netMode, onRaw, { enableIcc: Boolean(managedDbContainer) });
+        if (managedDbContainer) {
+            await connectContainerToNetwork(netMode, managedDbContainer, onRaw);
+        }
     }
 
     onRaw(`[ROLLBACK] Recreating "${containerName}" from ${previousSnapshot.Image}...`);
@@ -264,22 +279,25 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
     const envArray = Object.entries(mergedEnv).map(([k, v]) => `${k}=${v}`);
     const internalPortStr = `${networking.internalPort}/tcp`;
 
-    const needsManagedDbNetwork = database?.engine === 'postgres' || database?.engine === 'mysql';
+    const managedDbContainer = resolveManagedDbContainerName(database);
     let dockerNetwork = null;
 
-    if (needsManagedDbNetwork) {
-        dockerNetwork = await resolveDockerNetwork(onRaw);
-        if (!dockerNetwork) {
-            dockerNetwork = (process.env.DOCKER_NETWORK && process.env.DOCKER_NETWORK.trim()) || 'paas-net';
-            onRaw(`Managed database (${database.engine}) requires Docker network; attaching to "${dockerNetwork}".`);
-        }
+    if (managedDbContainer) {
+        // Isolate each DB-backed service on its own per-service network and attach only its DB container
+        const serviceIsolatedName = buildIsolatedNetworkName({
+            serviceName: containerName,
+            userId: config.userId,
+            forcePerService: true
+        });
+        dockerNetwork = await ensureIsolatedNetwork(serviceIsolatedName, onRaw, { enableIcc: true });
+        await connectContainerToNetwork(dockerNetwork, managedDbContainer, onRaw);
     } else {
         const isolatedName = buildIsolatedNetworkName({
             serviceName: containerName,
             userId: config.userId
         });
         dockerNetwork = isolatedName
-            ? await ensureIsolatedNetwork(isolatedName, onRaw)
+            ? await ensureIsolatedNetwork(isolatedName, onRaw, { enableIcc: false })
             : await resolveDockerNetwork(onRaw);
     }
 
@@ -327,7 +345,8 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
         if (previousSnapshot) {
             await rollbackToPreviousContainer(containerName, previousSnapshot, imageRepo, {
                 onStep,
-                onRaw
+                onRaw,
+                managedDbContainer
             });
             const rollbackErr = new Error(
                 `Deployment failed (${deployErr.message}). Automatic rollback restored the previous working version.`
@@ -502,7 +521,7 @@ async function removeContainer(serviceName, options = {}) {
             candidateNetworks.add(netName);
         }
     } catch (_) {
-        // Container may already be absent; fall back to deterministic isolated network name
+        // Container may already be absent; fall back to deterministic isolated network names
     }
 
     const expectedIsolatedNet = buildIsolatedNetworkName({
@@ -513,11 +532,20 @@ async function removeContainer(serviceName, options = {}) {
         candidateNetworks.add(expectedIsolatedNet);
     }
 
+    const perServiceNet = buildIsolatedNetworkName({
+        serviceName: containerName,
+        userId: options.userId,
+        forcePerService: true
+    });
+    if (perServiceNet) {
+        candidateNetworks.add(perServiceNet);
+    }
+
     await container.stop().catch(() => {});
     await container.remove({ force: true }).catch(() => {});
     await removeServiceImage(serviceName);
 
-    // Delete only isolated managed networks that have no remaining attached containers
+    // Delete only isolated managed networks that have no remaining non-DB containers
     for (const netName of candidateNetworks) {
         await removeIsolatedNetwork(netName, onRaw).catch(() => {});
     }

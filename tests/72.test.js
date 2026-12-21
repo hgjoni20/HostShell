@@ -12,6 +12,7 @@ const caddyPath = require.resolve('../src/services/caddyService');
 function loadContainerWithStubs(t) {
     const createdContainers = [];
     const isolatedEnsured = [];
+    const connectedContainers = [];
     let resolvedSharedNetworkCount = 0;
 
     const mocks = new Map([
@@ -29,13 +30,20 @@ function loadContainerWithStubs(t) {
         }],
         [clientPath, {
             COMPUTE_PLANS: {
-                standard: { memoryBytes: 512 * 1024 * 1024, nanoCpus: 1e9 }
+                micro: { memoryBytes: 256 * 1024 * 1024, nanoCpus: 5e8, pidsLimit: 128 },
+                standard: { memoryBytes: 512 * 1024 * 1024, nanoCpus: 1e9, pidsLimit: 256 },
+                pro: { memoryBytes: 1024 * 1024 * 1024, nanoCpus: 2e9, pidsLimit: 512 }
             },
             buildIsolatedNetworkName: ({ serviceName }) => `hs-iso-${serviceName}`,
-            ensureIsolatedNetwork: async (netName) => {
-                isolatedEnsured.push(netName);
+            ensureIsolatedNetwork: async (netName, _onRaw, options = {}) => {
+                isolatedEnsured.push({ name: netName, enableIcc: Boolean(options.enableIcc) });
                 return netName;
             },
+            connectContainerToNetwork: async (netName, containerName) => {
+                connectedContainers.push({ network: netName, container: containerName });
+                return true;
+            },
+            removeIsolatedNetwork: async () => true,
             resolveDockerNetwork: async () => {
                 resolvedSharedNetworkCount++;
                 return 'paas-net';
@@ -80,13 +88,20 @@ function loadContainerWithStubs(t) {
         buildAndRunContainer,
         createdContainers,
         isolatedEnsured,
+        connectedContainers,
         getSharedNetCalls: () => resolvedSharedNetworkCount
     };
 }
 
 test('[SECURITY #72] Docker container network isolation, hardened HostConfig & Caddy admin binding', async (t) => {
     await t.test('Non-DB & SQLite containers get an isolated per-service network and hardened HostConfig', async (sub) => {
-        const { buildAndRunContainer, createdContainers, isolatedEnsured, getSharedNetCalls } = loadContainerWithStubs(sub);
+        const {
+            buildAndRunContainer,
+            createdContainers,
+            isolatedEnsured,
+            connectedContainers,
+            getSharedNetCalls
+        } = loadContainerWithStubs(sub);
 
         await buildAndRunContainer(
             '/tmp/fake-app',
@@ -103,19 +118,33 @@ test('[SECURITY #72] Docker container network isolation, hardened HostConfig & C
         assert.equal(createdContainers.length, 1);
         const cfg = createdContainers[0];
 
-        assert.deepEqual(isolatedEnsured, ['hs-iso-solo-app']);
+        assert.deepEqual(isolatedEnsured, [{ name: 'hs-iso-solo-app', enableIcc: false }]);
+        assert.equal(connectedContainers.length, 0);
         assert.equal(getSharedNetCalls(), 0);
         assert.equal(cfg.HostConfig.NetworkMode, 'hs-iso-solo-app');
         assert.notEqual(cfg.HostConfig.NetworkMode, 'paas-net');
         assert.deepEqual(cfg.HostConfig.RestartPolicy, { Name: 'no' });
         assert.deepEqual(cfg.HostConfig.CapDrop, ['ALL']);
+        assert.deepEqual(cfg.HostConfig.CapAdd, [
+            'NET_BIND_SERVICE',
+            'CHOWN',
+            'SETUID',
+            'SETGID',
+            'DAC_OVERRIDE'
+        ]);
         assert.deepEqual(cfg.HostConfig.SecurityOpt, ['no-new-privileges:true']);
-        assert.equal(cfg.HostConfig.PidsLimit, 128);
+        assert.equal(cfg.HostConfig.PidsLimit, 256);
         assert.deepEqual(cfg.HostConfig.PortBindings['3000/tcp'], [{ HostIp: '127.0.0.1', HostPort: '10042' }]);
     });
 
-    await t.test('Managed Postgres/MySQL containers attach to the managed DB network only when required', async (sub) => {
-        const { buildAndRunContainer, createdContainers, isolatedEnsured, getSharedNetCalls } = loadContainerWithStubs(sub);
+    await t.test('Managed Postgres/MySQL containers get a per-service isolated network linked only to their DB container', async (sub) => {
+        const {
+            buildAndRunContainer,
+            createdContainers,
+            isolatedEnsured,
+            connectedContainers,
+            getSharedNetCalls
+        } = loadContainerWithStubs(sub);
 
         await buildAndRunContainer(
             '/tmp/fake-pg-app',
@@ -130,9 +159,11 @@ test('[SECURITY #72] Docker container network isolation, hardened HostConfig & C
         );
 
         assert.equal(createdContainers.length, 1);
-        assert.equal(isolatedEnsured.length, 0);
-        assert.equal(getSharedNetCalls(), 1);
-        assert.equal(createdContainers[0].HostConfig.NetworkMode, 'paas-net');
+        assert.deepEqual(isolatedEnsured, [{ name: 'hs-iso-pg-app', enableIcc: true }]);
+        assert.deepEqual(connectedContainers, [{ network: 'hs-iso-pg-app', container: 'hostshell-postgres' }]);
+        assert.equal(getSharedNetCalls(), 0);
+        assert.equal(createdContainers[0].HostConfig.NetworkMode, 'hs-iso-pg-app');
+        assert.notEqual(createdContainers[0].HostConfig.NetworkMode, 'paas-net');
     });
 
     await t.test('Caddyfile admin directive if present binds strictly to 127.0.0.1:2019', () => {
