@@ -47,6 +47,7 @@ BUILDS_DIR="${VAR_LIB_DIR}/builds"
 
 CADDY_CONF_DIR="/etc/caddy/conf.d"
 DOCKER_NET="hostshell-net"
+DOCKER_DB_NET="hostshell-db-net"
 
 # Resolve codebase owner/group (preserving uid:gid for /var/lib/hostshell/data)
 CODE_OWNER="$(stat -c '%U' "$SOURCE_DIR" 2>/dev/null || echo "")"
@@ -75,6 +76,15 @@ apply_data_ownership() {
       chmod 600 "$wal_part" || true
     fi
   done
+}
+
+migrate_db_container_network() {
+  local container="$1"
+  docker network connect "$DOCKER_DB_NET" "$container" 2>/dev/null || true
+  if docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$container" 2>/dev/null | grep -qw "$DOCKER_NET"; then
+    docker network disconnect "$DOCKER_NET" "$container" 2>/dev/null || true
+    log_info "Detached '${container}' from '${DOCKER_NET}' and attached to '${DOCKER_DB_NET}'."
+  fi
 }
 
 echo -e "${GREEN}"
@@ -188,13 +198,33 @@ fi
 apply_data_ownership
 log_success "Directories configured (${DATA_DIR} owned by ${CODE_OWNER}:${CODE_GROUP})."
 
-# 7. Dedicated Docker network
+# 7. Dedicated Docker networks (ICC disabled)
 if ! docker network inspect "$DOCKER_NET" >/dev/null 2>&1; then
-  log_info "Creating Docker network '${DOCKER_NET}'..."
-  docker network create "$DOCKER_NET"
-  log_success "Network '${DOCKER_NET}' created."
+  log_info "Creating Docker network '${DOCKER_NET}' (ICC disabled)..."
+  docker network create \
+    --driver bridge \
+    --opt com.docker.network.bridge.enable_icc=false \
+    "$DOCKER_NET"
+  log_success "Network '${DOCKER_NET}' created with ICC disabled."
 else
-  log_success "Network '${DOCKER_NET}' already exists."
+  ICC_SETTING="$(docker network inspect -f '{{index .Options "com.docker.network.bridge.enable_icc"}}' "$DOCKER_NET" 2>/dev/null || echo "")"
+  if [[ "$ICC_SETTING" == "false" ]]; then
+    log_success "Network '${DOCKER_NET}' already exists (ICC disabled)."
+  else
+    log_warn "Network '${DOCKER_NET}' already exists WITHOUT enable_icc=false. Recreate it when safe to enforce inter-container isolation."
+  fi
+fi
+
+if ! docker network inspect "$DOCKER_DB_NET" >/dev/null 2>&1; then
+  log_info "Creating internal Docker DB network '${DOCKER_DB_NET}' (ICC disabled)..."
+  docker network create \
+    --driver bridge \
+    --internal \
+    --opt com.docker.network.bridge.enable_icc=false \
+    "$DOCKER_DB_NET"
+  log_success "Network '${DOCKER_DB_NET}' created."
+else
+  log_success "Network '${DOCKER_DB_NET}' already exists."
 fi
 
 # 8. Server IP, Mode (Personal / Multi-User) & /etc/hostshell/.env configuration
@@ -331,6 +361,7 @@ set_env_var "CADDY_CONF_DIR" "$CADDY_CONF_DIR"
 set_env_var "BUILDS_DIR" "$BUILDS_DIR"
 set_env_var "STATIC_DIR" "$STATIC_DIR"
 set_env_var "DOCKER_NETWORK" "$DOCKER_NET"
+set_env_var "DOCKER_DB_NETWORK" "$DOCKER_DB_NET"
 set_env_var "SQLITE_DATA_DIR" "$SQLITE_DIR"
 set_env_var "BACKUP_DIR" "$BACKUP_DIR"
 set_env_var "SERVICES_BACKUP_DIR" "$SERVICES_BACKUP_DIR"
@@ -352,15 +383,16 @@ read -rp "Do you want to install and configure PostgreSQL in a container? (y/n):
 if [[ "$INSTALL_PG" =~ ^[Yy]$ ]]; then
   PG_ENABLED="yes"
   if docker ps -a --format '{{.Names}}' | grep -q '^hostshell-postgres$'; then
-    log_warn "Container 'hostshell-postgres' already exists. Starting it..."
+    log_warn "Container 'hostshell-postgres' already exists. Starting and migrating network..."
     docker start hostshell-postgres >/dev/null
+    migrate_db_container_network "hostshell-postgres"
   else
     PG_PASS="$(openssl rand -hex 24)"
     log_info "Starting 'hostshell-postgres' container..."
     docker volume create hostshell-pg-data >/dev/null
     docker run -d \
       --name hostshell-postgres \
-      --network "$DOCKER_NET" \
+      --network "$DOCKER_DB_NET" \
       --restart unless-stopped \
       -e POSTGRES_USER=postgres \
       -e POSTGRES_PASSWORD="$PG_PASS" \
@@ -372,7 +404,7 @@ if [[ "$INSTALL_PG" =~ ^[Yy]$ ]]; then
     set_env_var "POSTGRES_PORT" "5432"
     set_env_var "POSTGRES_ADMIN_USER" "postgres"
     set_env_var "POSTGRES_ADMIN_PASSWORD" "$PG_PASS"
-    log_success "PostgreSQL installed and attached to '${DOCKER_NET}'."
+    log_success "PostgreSQL installed and attached to '${DOCKER_DB_NET}'."
   fi
 fi
 
@@ -384,15 +416,16 @@ read -rp "Do you want to install and configure MySQL in a container? (y/n): " IN
 if [[ "$INSTALL_MYSQL" =~ ^[Yy]$ ]]; then
   MYSQL_ENABLED="yes"
   if docker ps -a --format '{{.Names}}' | grep -q '^hostshell-mysql$'; then
-    log_warn "Container 'hostshell-mysql' already exists. Starting it..."
+    log_warn "Container 'hostshell-mysql' already exists. Starting and migrating network..."
     docker start hostshell-mysql >/dev/null
+    migrate_db_container_network "hostshell-mysql"
   else
     MYSQL_PASS="$(openssl rand -hex 24)"
     log_info "Starting 'hostshell-mysql' container..."
     docker volume create hostshell-mysql-data >/dev/null
     docker run -d \
       --name hostshell-mysql \
-      --network "$DOCKER_NET" \
+      --network "$DOCKER_DB_NET" \
       --restart unless-stopped \
       -e MYSQL_ROOT_PASSWORD="$MYSQL_PASS" \
       -v hostshell-mysql-data:/var/lib/mysql \
@@ -403,7 +436,7 @@ if [[ "$INSTALL_MYSQL" =~ ^[Yy]$ ]]; then
     set_env_var "MYSQL_PORT" "3306"
     set_env_var "MYSQL_ADMIN_USER" "root"
     set_env_var "MYSQL_ADMIN_PASSWORD" "$MYSQL_PASS"
-    log_success "MySQL installed and attached to '${DOCKER_NET}'."
+    log_success "MySQL installed and attached to '${DOCKER_DB_NET}'."
   fi
 fi
 
