@@ -33,6 +33,18 @@ const DEFAULT_LOG_CONFIG = Object.freeze({
     })
 });
 
+const DEFAULT_CAP_ADD = Object.freeze([
+    'NET_BIND_SERVICE',
+    'CHOWN',
+    'SETUID',
+    'SETGID',
+    'DAC_OVERRIDE'
+]);
+
+const DEFAULT_SECURITY_OPT = Object.freeze([
+    'no-new-privileges:true'
+]);
+
 function buildLogConfig() {
     return {
         Type: DEFAULT_LOG_CONFIG.Type,
@@ -74,6 +86,40 @@ function buildPersistentBinds(config = {}) {
     return Array.from(bindsByContainerDir.values());
 }
 
+function buildContainerHostConfig({ config = {}, hostPort, dockerNetwork = null }) {
+    const general = config.general || {};
+    const networking = config.networking || {};
+    const planKey = String(general.computePlan || 'standard').trim().toLowerCase();
+    const plan = COMPUTE_PLANS[planKey] || COMPUTE_PLANS.standard;
+    const internalPortStr = `${networking.internalPort}/tcp`;
+
+    const hostConfig = {
+        PortBindings: {
+            [internalPortStr]: [{ HostIp: '127.0.0.1', HostPort: String(hostPort) }]
+        },
+        RestartPolicy: { Name: 'no' },
+        Memory: plan.memoryBytes,
+        MemorySwap: plan.memoryBytes,
+        NanoCpus: plan.nanoCpus,
+        PidsLimit: plan.pidsLimit || 128,
+        CapDrop: ['ALL'],
+        CapAdd: [...DEFAULT_CAP_ADD],
+        SecurityOpt: [...DEFAULT_SECURITY_OPT],
+        LogConfig: buildLogConfig()
+    };
+
+    const persistentBinds = buildPersistentBinds(config);
+    if (persistentBinds.length > 0) {
+        hostConfig.Binds = [...persistentBinds];
+    }
+
+    if (dockerNetwork) {
+        hostConfig.NetworkMode = dockerNetwork;
+    }
+
+    return hostConfig;
+}
+
 async function tagImageAsPrevious(sourceImageRef, imageRepo, onRaw = () => {}) {
     if (!sourceImageRef || !imageRepo) return false;
     try {
@@ -112,6 +158,7 @@ function captureContainerSnapshot(info, containerName, previousImageTag) {
             NanoCpus: hostCfg.NanoCpus || undefined,
             PidsLimit: hostCfg.PidsLimit || undefined,
             CapDrop: Array.isArray(hostCfg.CapDrop) ? [...hostCfg.CapDrop] : undefined,
+            CapAdd: Array.isArray(hostCfg.CapAdd) ? [...hostCfg.CapAdd] : undefined,
             SecurityOpt: Array.isArray(hostCfg.SecurityOpt) ? [...hostCfg.SecurityOpt] : undefined,
             LogConfig: hostCfg.LogConfig?.Type
                 ? {
@@ -168,7 +215,6 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
     const imageRepo = `${imagePrefix}/${containerName}`;
     const imageTag = `${imageRepo}:latest`;
     const previousImageTag = `${imageRepo}:previous`;
-    const plan = COMPUTE_PLANS[general.computePlan] || COMPUTE_PLANS.standard;
 
     // 1. Inspect existing container & tag its working image as :previous BEFORE building
     let existingContainer = null;
@@ -237,28 +283,14 @@ async function buildAndRunContainer(buildDir, config, hostPort, callbacks = {}) 
             : await resolveDockerNetwork(onRaw);
     }
 
-    const hostConfig = {
-        PortBindings: {
-            [internalPortStr]: [{ HostIp: '127.0.0.1', HostPort: String(hostPort) }]
-        },
-        RestartPolicy: { Name: 'no' },
-        Memory: plan.memoryBytes,
-        MemorySwap: plan.memoryBytes,
-        NanoCpus: plan.nanoCpus,
-        PidsLimit: 128,
-        CapDrop: ['ALL'],
-        SecurityOpt: ['no-new-privileges:true'],
-        LogConfig: buildLogConfig()
-    };
+    const hostConfig = buildContainerHostConfig({
+        config,
+        hostPort,
+        dockerNetwork
+    });
 
-    const persistentBinds = buildPersistentBinds(config);
-    if (persistentBinds.length > 0) {
-        hostConfig.Binds = [...(hostConfig.Binds || []), ...persistentBinds];
-        onStep('DEPLOY', `Mounted persistent storage (${persistentBinds.length} volume${persistentBinds.length > 1 ? 's' : ''}).`);
-    }
-
-    if (dockerNetwork) {
-        hostConfig.NetworkMode = dockerNetwork;
+    if (hostConfig.Binds && hostConfig.Binds.length > 0) {
+        onStep('DEPLOY', `Mounted persistent storage (${hostConfig.Binds.length} volume${hostConfig.Binds.length > 1 ? 's' : ''}).`);
     }
 
     let container;
@@ -496,8 +528,12 @@ module.exports = {
     CONTAINER_MAX_RESTARTS,
     STARTUP_STABILITY_MS,
     DEFAULT_LOG_CONFIG,
+    DEFAULT_CAP_ADD,
+    DEFAULT_SECURITY_OPT,
     buildLogConfig,
     buildPersistentBinds,
+    buildContainerHostConfig,
+    captureContainerSnapshot,
     tagImageAsPrevious,
     rollbackToPreviousContainer,
     buildAndRunContainer,

@@ -188,13 +188,21 @@ fi
 apply_data_ownership
 log_success "Directories configured (${DATA_DIR} owned by ${CODE_OWNER}:${CODE_GROUP})."
 
-# 7. Dedicated Docker network
+# 7. Dedicated Docker network (with ICC disabled)
 if ! docker network inspect "$DOCKER_NET" >/dev/null 2>&1; then
-  log_info "Creating Docker network '${DOCKER_NET}'..."
-  docker network create "$DOCKER_NET"
-  log_success "Network '${DOCKER_NET}' created."
+  log_info "Creating Docker network '${DOCKER_NET}' (ICC disabled)..."
+  docker network create \
+    --driver bridge \
+    --opt com.docker.network.bridge.enable_icc=false \
+    "$DOCKER_NET"
+  log_success "Network '${DOCKER_NET}' created with ICC disabled."
 else
-  log_success "Network '${DOCKER_NET}' already exists."
+  ICC_SETTING="$(docker network inspect -f '{{index .Options "com.docker.network.bridge.enable_icc"}}' "$DOCKER_NET" 2>/dev/null || echo "")"
+  if [[ "$ICC_SETTING" == "false" ]]; then
+    log_success "Network '${DOCKER_NET}' already exists (ICC disabled)."
+  else
+    log_warn "Network '${DOCKER_NET}' already exists WITHOUT enable_icc=false. Recreate it when safe to enforce inter-container isolation."
+  fi
 fi
 
 # 8. Server IP, Mode (Personal / Multi-User) & /etc/hostshell/.env configuration

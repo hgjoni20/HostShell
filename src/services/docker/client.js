@@ -8,9 +8,9 @@ const {
 const docker = new Docker({ socketPath: '/var/run/docker.sock' });
 
 const COMPUTE_PLANS = {
-    micro: { memoryBytes: 256 * 1024 * 1024, nanoCpus: 500000000 },
-    standard: { memoryBytes: 512 * 1024 * 1024, nanoCpus: 1000000000 },
-    pro: { memoryBytes: 1024 * 1024 * 1024, nanoCpus: 2000000000 }
+    micro: { memoryBytes: 256 * 1024 * 1024, nanoCpus: 500000000, pidsLimit: 128 },
+    standard: { memoryBytes: 512 * 1024 * 1024, nanoCpus: 1000000000, pidsLimit: 256 },
+    pro: { memoryBytes: 1024 * 1024 * 1024, nanoCpus: 2000000000, pidsLimit: 512 }
 };
 
 function sanitizeDockerNetworkName(raw) {
@@ -45,6 +45,9 @@ async function ensureIsolatedNetwork(networkName, onRaw = () => {}) {
     await docker.createNetwork({
         Name: networkName,
         Driver: 'bridge',
+        Options: {
+            'com.docker.network.bridge.enable_icc': 'false'
+        },
         Labels: {
             'minipaas.managed': 'true',
             'minipaas.isolated': 'true'
