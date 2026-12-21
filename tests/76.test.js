@@ -106,7 +106,8 @@ test('[SECURITY #76] Shared rate limiter enforcement, cleanup timer unref() & ro
             }],
             [authMiddlewarePath, {
                 requireAuth: (req, _res, next) => {
-                    req.user = { id: 1, email: 'tester@example.com' };
+                    const uid = Number(req.headers['x-test-user-id'] || 1);
+                    req.user = { id: uid, email: `tester${uid}@example.com` };
                     next();
                 }
             }],
@@ -136,7 +137,7 @@ test('[SECURITY #76] Shared rate limiter enforcement, cleanup timer unref() & ro
         assert.ok(rateLimitFactoryCalls > deployFactoryCalls, 'authRoutes must use shared createRateLimit');
 
         const app = express();
-        app.set('trust proxy', 1);
+        app.set('trust proxy', 'loopback');
         app.use(express.json());
         app.use('/api', deployRoutes);
 
@@ -148,9 +149,9 @@ test('[SECURITY #76] Shared rate limiter enforcement, cleanup timer unref() & ro
         const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
         const cases = [
-            { method: 'GET', path: '/api/services/check-name?name=demo-app', ip: '203.0.113.10' },
-            { method: 'PATCH', path: '/api/services/demo-app/rename', ip: '203.0.113.11', body: { newName: 'demo-app-2' } },
-            { method: 'POST', path: '/api/services/demo-app/restart', ip: '203.0.113.12' }
+            { method: 'GET', path: '/api/services/check-name?name=demo-app', userId: 10, ip: '203.0.113.10' },
+            { method: 'PATCH', path: '/api/services/demo-app/rename', userId: 11, ip: '203.0.113.11', body: { newName: 'demo-app-2' } },
+            { method: 'POST', path: '/api/services/demo-app/restart', userId: 12, ip: '203.0.113.12' }
         ];
 
         for (const c of cases) {
@@ -158,6 +159,7 @@ test('[SECURITY #76] Shared rate limiter enforcement, cleanup timer unref() & ro
                 method: c.method,
                 headers: {
                     'Content-Type': 'application/json',
+                    'x-test-user-id': String(c.userId),
                     'X-Forwarded-For': c.ip
                 },
                 body: c.body ? JSON.stringify(c.body) : undefined
