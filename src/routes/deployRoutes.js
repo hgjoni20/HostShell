@@ -25,12 +25,13 @@ const {
     checkContainersEndpoint
 } = require('../controllers/deployController');
 
-const deployRateLimit = createRateLimit(15, 5 * 60 * 1000);
-const draftRateLimit = createRateLimit(60, 5 * 60 * 1000);
-const dbPreviewRateLimit = createRateLimit(20, 5 * 60 * 1000);
-const dbSeedUploadRateLimit = createRateLimit(20, 5 * 60 * 1000);
-const checkNameRateLimit = createRateLimit(60, 5 * 60 * 1000);
-const serviceActionRateLimit = createRateLimit(15, 5 * 60 * 1000);
+const deployRateLimit = createRateLimit(15, 5 * 60 * 1000, { keyPrefix: 'deploy' });
+const draftRateLimit = createRateLimit(60, 5 * 60 * 1000, { keyPrefix: 'draft' });
+const dbPreviewRateLimit = createRateLimit(20, 5 * 60 * 1000, { keyPrefix: 'db-preview' });
+const dbSeedUploadRateLimit = createRateLimit(20, 5 * 60 * 1000, { keyPrefix: 'db-seed' });
+const checkNameRateLimit = createRateLimit(60, 5 * 60 * 1000, { keyPrefix: 'check-name' });
+const serviceActionRateLimit = createRateLimit(15, 5 * 60 * 1000, { keyPrefix: 'service-action' });
+const serviceReadRateLimit = createRateLimit(120, 5 * 60 * 1000, { keyPrefix: 'service-read' });
 
 router.use(requireAuth);
 
@@ -45,7 +46,7 @@ router.post(
     uploadDatabaseSeed
 );
 router.get('/services', listServices);
-router.get('/services/check', serviceActionRateLimit, checkContainersEndpoint);
+router.get('/services/check', serviceReadRateLimit, checkContainersEndpoint);
 router.get('/services/check-name', checkNameRateLimit, checkServiceNameAvailability);
 router.post('/services/deploy', deployRateLimit, validateServicePayload, createOrDeployService);
 router.post('/services/:name/restart', serviceActionRateLimit, validateServiceNameParam, restartService);
@@ -55,7 +56,7 @@ router.patch('/services/:name', serviceActionRateLimit, validateServiceNameParam
 router.patch('/services/:name/rename', serviceActionRateLimit, validateServiceNameParam, renameService);
 router.patch('/services/:name/maintenance', serviceActionRateLimit, validateServiceNameParam, setMaintenanceMode);
 router.delete('/services/:name', serviceActionRateLimit, validateServiceNameParam, deleteService);
-router.get('/services/:name/build-logs', validateServiceNameParam, fetchBuildLogs);
-router.get('/services/:name/logs', serviceActionRateLimit, validateServiceNameParam, fetchLogs);
+router.get('/services/:name/build-logs', serviceReadRateLimit, validateServiceNameParam, fetchBuildLogs);
+router.get('/services/:name/logs', serviceReadRateLimit, validateServiceNameParam, fetchLogs);
 
 module.exports = router;

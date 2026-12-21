@@ -5,6 +5,7 @@ const authRoutes = require('./src/routes/authRoutes');
 const deployRoutes = require('./src/routes/deployRoutes');
 const { proxyToService } = require('./src/controllers/deployController');
 const { errorHandler } = require('./src/middlewares/errorHandler');
+const { resolveTrustProxy } = require('./src/middlewares/rateLimit');
 const { startContainerMonitor } = require('./src/services/healthService');
 const { startBackupScheduler } = require('./src/services/backupService');
 const {
@@ -21,7 +22,7 @@ const DEFAULT_HOST =
         : '0.0.0.0';
 const HOST = (process.env.HOST && process.env.HOST.trim()) || DEFAULT_HOST;
 app.disable('x-powered-by');
-app.set('trust proxy', 1);
+app.set('trust proxy', resolveTrustProxy(process.env));
 
 const PREVIEW_SANDBOX_CSP = 'sandbox allow-forms allow-scripts';
 
