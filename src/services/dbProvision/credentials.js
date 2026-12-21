@@ -55,7 +55,7 @@ function generateDraftCredentials(engine, serviceName = null) {
     }
 
     const { host, port } = getMysqlAdminConfig();
-    const connectionUrl = `mysql://${encodeURIComponent(dbUser)}:${encodeURIComponent(dbPass)}@${host}:${port}/${dbName}`;
+    const connectionUrl = `mysql://${encodeURIComponent(dbUser)}:${encodeURIComponent(dbPass)}@${host}:${port}/${dbName}?allowPublicKeyRetrieval=true`;
     return { dbName, dbUser, dbPass, connectionUrl };
 }
 
