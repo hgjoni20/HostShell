@@ -5,6 +5,18 @@ set -euo pipefail
 # HostShell - Automated Setup Script (FHS)
 # Supported OS: Debian 12+ / Ubuntu 22.04+
 # ==========================================
+#
+# Security & Privilege Model (#190):
+# - Control-plane runs as a dedicated non-root system user (`hostshell:hostshell`)
+#   bound strictly to 127.0.0.1:4000 behind Caddy reverse proxy.
+# - Docker socket trade-off: `hostshell` is placed in the `docker` group so it can
+#   build/manage app containers via /var/run/docker.sock. Membership in the `docker`
+#   group is effectively host-root-equivalent for container operations; however,
+#   running the Node.js control plane as non-root with systemd sandboxing
+#   (NoNewPrivileges, ProtectSystem=strict, ProtectHome=true, restricted
+#   ReadWritePaths, 0600 root-owned /etc/hostshell/.env) reduces OS-level blast
+#   radius while deployed app containers retain `--cap-drop=ALL`,
+#   `no-new-privileges:true`, ICC-disabled networks, and per-plan PidsLimit.
 
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
@@ -19,7 +31,7 @@ log_warn()    { echo -e "${YELLOW}[WARN]${NC} $1"; }
 log_error()   { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
 
 if [[ "$EUID" -ne 0 ]]; then
-  log_error "This script must be run as root (use: sudo ./install.sh)"
+  log_error "This script must be run as root (use: sudo ./scripts/install.sh)"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,8 +41,10 @@ else
   SOURCE_DIR="$SCRIPT_DIR"
 fi
 
-# FHS Paths
+# FHS Paths & Service Identity
 SERVICE_NAME="hostshell.service"
+SERVICE_USER="hostshell"
+SERVICE_GROUP="hostshell"
 INSTALL_DIR="/opt/hostshell"
 CONFIG_DIR="/etc/hostshell"
 ENV_FILE="${CONFIG_DIR}/.env"
@@ -45,37 +59,110 @@ SERVICES_BACKUP_DIR="${VAR_LIB_DIR}/services-backups"
 STATIC_DIR="${VAR_LIB_DIR}/static"
 BUILDS_DIR="${VAR_LIB_DIR}/builds"
 
+CADDYFILE="/etc/caddy/Caddyfile"
 CADDY_CONF_DIR="/etc/caddy/conf.d"
 DOCKER_NET="hostshell-net"
 DOCKER_DB_NET="hostshell-db-net"
 
-# Resolve codebase owner/group (preserving uid:gid for /var/lib/hostshell/data)
-CODE_OWNER="$(stat -c '%U' "$SOURCE_DIR" 2>/dev/null || echo "")"
-CODE_GROUP="$(stat -c '%G' "$SOURCE_DIR" 2>/dev/null || echo "")"
-if [[ -z "$CODE_OWNER" || "$CODE_OWNER" == "UNKNOWN" || ( "$CODE_OWNER" == "root" && -n "${SUDO_USER:-}" ) ]]; then
-  CODE_OWNER="${SUDO_USER:-root}"
-fi
-if [[ -z "$CODE_GROUP" || "$CODE_GROUP" == "UNKNOWN" || "$CODE_OWNER" == "${SUDO_USER:-}" ]]; then
-  CODE_GROUP="$(id -gn "$CODE_OWNER" 2>/dev/null || echo "root")"
-fi
-CODE_OWNER_UID="$(id -u "$CODE_OWNER" 2>/dev/null || echo "0")"
-CODE_OWNER_GID="$(id -g "$CODE_OWNER" 2>/dev/null || echo "0")"
-APP_USER="$CODE_OWNER"
+# Optional interactive operator user (added to docker group for convenience)
+OPERATOR_USER="${SUDO_USER:-}"
 
-apply_data_ownership() {
-  mkdir -p "$DATA_DIR"
-  chown -R "${CODE_OWNER}:${CODE_GROUP}" "$DATA_DIR"
-  chmod 700 "$DATA_DIR"
+ensure_service_user() {
+  if ! getent group "$SERVICE_GROUP" >/dev/null 2>&1; then
+    groupadd --system "$SERVICE_GROUP"
+  fi
+  if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+    useradd \
+      --system \
+      --gid "$SERVICE_GROUP" \
+      --no-create-home \
+      --shell /usr/sbin/nologin \
+      --comment "HostShell Control Plane Service" \
+      "$SERVICE_USER"
+    log_success "Created dedicated system user '${SERVICE_USER}:${SERVICE_GROUP}'."
+  else
+    log_info "Using existing system user '${SERVICE_USER}:${SERVICE_GROUP}'."
+  fi
+  SERVICE_UID="$(id -u "$SERVICE_USER")"
+  SERVICE_GID="$(id -g "$SERVICE_USER")"
+}
+
+apply_runtime_permissions() {
+  mkdir -p \
+    "$DATA_DIR" "$SQLITE_DIR" "$BACKUP_DIR" \
+    "$SERVICES_BACKUP_DIR" "$BUILDS_DIR" "$STATIC_DIR" \
+    "$CADDY_CONF_DIR"
+
+  chown -R "${SERVICE_USER}:${SERVICE_GROUP}" "$VAR_LIB_DIR" "$CADDY_CONF_DIR"
+
+  # 755 on VAR_LIB_DIR, STATIC_DIR, CADDY_CONF_DIR so Caddy can traverse/read static sites & *.conf
+  # 755 on SQLITE_DIR and BUILDS_DIR for container mounts/build staging
+  chmod 755 "$VAR_LIB_DIR" "$SQLITE_DIR" "$BUILDS_DIR" "$STATIC_DIR" "$CADDY_CONF_DIR"
+
+  # 700 on sensitive control-plane DB and backup directories
+  chmod 700 "$DATA_DIR" "$BACKUP_DIR" "$SERVICES_BACKUP_DIR"
+
   if [[ -f "$DB_FILE" ]]; then
-    chown "${CODE_OWNER}:${CODE_GROUP}" "$DB_FILE"
+    chown "${SERVICE_USER}:${SERVICE_GROUP}" "$DB_FILE"
     chmod 600 "$DB_FILE"
   fi
   for wal_part in "${DB_FILE}-wal" "${DB_FILE}-shm"; do
     if [[ -f "$wal_part" ]]; then
-      chown "${CODE_OWNER}:${CODE_GROUP}" "$wal_part" || true
+      chown "${SERVICE_USER}:${SERVICE_GROUP}" "$wal_part" || true
       chmod 600 "$wal_part" || true
     fi
   done
+
+  if [[ -f "$CADDYFILE" ]]; then
+    chmod 644 "$CADDYFILE"
+  fi
+}
+
+configure_caddyfile() {
+  mkdir -p "$CADDY_CONF_DIR"
+
+  if [[ ! -f "$CADDYFILE" ]] || ! grep -qE 'reverse_proxy[[:space:]]+(127\.0\.0\.1|localhost):4000' "$CADDYFILE"; then
+    if [[ -f "$CADDYFILE" ]]; then
+      local backup_path="${CADDYFILE}.bak.$(date +%Y%m%d%H%M%S)"
+      cp "$CADDYFILE" "$backup_path"
+      log_warn "Backed up existing ${CADDYFILE} to ${backup_path}."
+    fi
+
+    log_info "Writing HostShell reverse-proxy configuration to ${CADDYFILE}..."
+    cat <<EOF > "$CADDYFILE"
+# HostShell Control Plane & Dynamic App Proxy
+# Managed by HostShell install.sh (proxies port 80 -> 127.0.0.1:4000)
+
+:80 {
+	handle {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle_errors {
+		@down expression \`{err.status_code} in [502, 503]\`
+		handle @down {
+			header Content-Type "text/html; charset=utf-8"
+			respond "<!doctype html><html><head><title>503 Service Unavailable</title></head><body><h1>503 - Service Temporarily Unavailable</h1><p>The service is currently restarting, deploying, or in maintenance.</p></body></html>" 503
+		}
+	}
+}
+
+import ${CADDY_CONF_DIR}/*.conf
+EOF
+    log_success "Configured ${CADDYFILE} to proxy :80 -> 127.0.0.1:4000."
+  else
+    log_info "Preserving existing HostShell proxy rules in ${CADDYFILE}."
+    if ! grep -qE "import[[:space:]]+${CADDY_CONF_DIR}/\*\.conf" "$CADDYFILE"; then
+      log_info "Adding dynamic site import to ${CADDYFILE}..."
+      echo -e "\nimport ${CADDY_CONF_DIR}/*.conf" >> "$CADDYFILE"
+    fi
+  fi
+
+  chmod 644 "$CADDYFILE"
+
+  if ! caddy validate --config "$CADDYFILE" >/dev/null 2>&1; then
+    log_error "Caddyfile validation failed for ${CADDYFILE}. Run 'caddy validate --config ${CADDYFILE}' to inspect."
+  fi
 }
 
 migrate_db_container_network() {
@@ -93,6 +180,9 @@ echo "         HostShell Setup Wizard           "
 echo "=========================================="
 echo -e "${NC}"
 
+# 0. Dedicated non-root service user
+ensure_service_user
+
 # 1. Base system packages
 log_info "Installing base system packages..."
 apt-get update -y
@@ -100,7 +190,7 @@ apt-get install -y \
   curl git rsync ca-certificates gnupg lsb-release \
   build-essential python3 sqlite3 openssl gzip
 
-# 2. Node.js (skip if already installed with v18+)
+# 2. Node.js (skip if already installed with v18+, ensure binary is outside /home & /root)
 if ! command -v node >/dev/null 2>&1 || [[ "$(node -v | cut -d'v' -f2 | cut -d'.' -f1)" -lt 18 ]]; then
   log_info "Installing Node.js 22 LTS..."
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
@@ -110,19 +200,27 @@ else
   log_success "Node.js $(node -v) is already installed."
 fi
 
+SERVICE_NODE_BIN="$(command -v node)"
+if [[ "$SERVICE_NODE_BIN" == /home/* || "$SERVICE_NODE_BIN" == /root/* ]]; then
+  log_info "Node binary detected under user home (${SERVICE_NODE_BIN}); copying to /usr/local/bin/node for systemd ProtectHome=true compatibility..."
+  cp -f "$SERVICE_NODE_BIN" /usr/local/bin/node
+  chmod 755 /usr/local/bin/node
+  SERVICE_NODE_BIN="/usr/local/bin/node"
+  log_success "System-accessible Node binary ready at ${SERVICE_NODE_BIN}."
+fi
+
 # 3. Docker Engine (skip install if already present)
 if ! command -v docker >/dev/null 2>&1; then
   log_info "Installing Docker Engine..."
   curl -fsSL https://get.docker.com | sh
-  if [[ "$APP_USER" != "root" ]]; then
-    usermod -aG docker "$APP_USER"
-  fi
   log_success "Docker Engine installed."
 else
-  if [[ "$APP_USER" != "root" ]]; then
-    usermod -aG docker "$APP_USER" || true
-  fi
   log_success "Docker Engine is already installed."
+fi
+
+usermod -aG docker "$SERVICE_USER"
+if [[ -n "$OPERATOR_USER" && "$OPERATOR_USER" != "root" && "$OPERATOR_USER" != "$SERVICE_USER" ]]; then
+  usermod -aG docker "$OPERATOR_USER" || true
 fi
 systemctl enable --now docker
 
@@ -139,13 +237,9 @@ else
   log_success "Caddy is already installed."
 fi
 
-mkdir -p "$CADDY_CONF_DIR"
-if [[ -f /etc/caddy/Caddyfile ]]; then
-  if ! grep -qE "import[[:space:]]+${CADDY_CONF_DIR}/\*\.conf" /etc/caddy/Caddyfile; then
-    log_info "Adding dynamic site import to /etc/caddy/Caddyfile..."
-    echo -e "\nimport ${CADDY_CONF_DIR}/*.conf" >> /etc/caddy/Caddyfile
-  fi
-fi
+configure_caddyfile
+chown -R "${SERVICE_USER}:${SERVICE_GROUP}" "$CADDY_CONF_DIR"
+chmod 755 "$CADDY_CONF_DIR"
 systemctl enable --now caddy
 if systemctl is-active --quiet caddy; then
   systemctl reload caddy
@@ -174,14 +268,11 @@ if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
 fi
 chown -R root:root "$INSTALL_DIR"
 chmod +x "${INSTALL_DIR}/"*.sh "${INSTALL_DIR}/scripts/"*.sh 2>/dev/null || true
-log_success "Application files synced to ${INSTALL_DIR}."
+log_success "Application files synced to ${INSTALL_DIR} (read-only to ${SERVICE_USER})."
 
 # 6. HostShell FHS directories, permissions & legacy DB migration
 log_info "Creating HostShell FHS directories under ${VAR_LIB_DIR}..."
 mkdir -p "$DATA_DIR" "$SQLITE_DIR" "$BACKUP_DIR" "$SERVICES_BACKUP_DIR" "$BUILDS_DIR" "$STATIC_DIR"
-chown -R root:root "$VAR_LIB_DIR"
-chmod 755 "$VAR_LIB_DIR" "$SQLITE_DIR" "$BUILDS_DIR" "$STATIC_DIR"
-chmod 700 "$BACKUP_DIR" "$SERVICES_BACKUP_DIR"
 
 LEGACY_DB="${SOURCE_DIR}/data/hostshell.db"
 if [[ "$SOURCE_DIR" != "$INSTALL_DIR" && -f "$LEGACY_DB" && ! -f "$DB_FILE" ]]; then
@@ -195,8 +286,8 @@ if [[ "$SOURCE_DIR" != "$INSTALL_DIR" && -f "$LEGACY_DB" && ! -f "$DB_FILE" ]]; 
   log_success "Database migrated cleanly (integrity: ok). Original kept at ${LEGACY_DB}."
 fi
 
-apply_data_ownership
-log_success "Directories configured (${DATA_DIR} owned by ${CODE_OWNER}:${CODE_GROUP})."
+apply_runtime_permissions
+log_success "Directories configured (${VAR_LIB_DIR} and ${CADDY_CONF_DIR} owned by ${SERVICE_USER}:${SERVICE_GROUP})."
 
 # 7. Dedicated Docker networks (ICC disabled)
 if ! docker network inspect "$DOCKER_NET" >/dev/null 2>&1; then
@@ -341,11 +432,12 @@ fi
 
 set_env_var "NODE_ENV" "production"
 set_env_var "PORT" "4000"
-set_env_var "HOST" "0.0.0.0"
+set_env_var "HOST" "127.0.0.1"
+set_env_var "TRUST_PROXY" "loopback"
 set_env_var "SERVER_IP" "$SERVER_IP"
 set_env_var "BASE_DOMAIN" "$BASE_DOMAIN"
-set_env_var "CORS_ORIGIN" "http://${SERVER_IP}:4000"
-set_env_var "ALLOWED_ORIGIN" "http://${SERVER_IP}:4000"
+set_env_var "CORS_ORIGIN" "http://${SERVER_IP}"
+set_env_var "ALLOWED_ORIGIN" "http://${SERVER_IP}"
 set_env_var "APP_MODE" "$APP_MODE"
 set_env_var "PERSONAL_MODE" "$PERSONAL_MODE_FLAG"
 set_env_var "ALLOW_REGISTRATION" "$ALLOW_REGISTRATION_FLAG"
@@ -353,8 +445,8 @@ set_env_var "SKIP_DEFAULT_USER_SEED" "true"
 set_env_var "DB_PATH" "$DB_FILE"
 set_env_var "DB_FILE" "$DB_FILE"
 set_env_var "SQLITE_DB_PATH" "$DB_FILE"
-set_env_var "DB_OWNER_UID" "$CODE_OWNER_UID"
-set_env_var "DB_OWNER_GID" "$CODE_OWNER_GID"
+set_env_var "DB_OWNER_UID" "$SERVICE_UID"
+set_env_var "DB_OWNER_GID" "$SERVICE_GID"
 set_env_var "ENABLE_CADDY" "true"
 set_env_var "CADDY_IN_DOCKER" "false"
 set_env_var "CADDY_CONF_DIR" "$CADDY_CONF_DIR"
@@ -458,7 +550,7 @@ PERSONAL_EMAIL="admin@hostshell.local"
 PERSONAL_PASS=""
 
 if [[ "$APP_MODE" == "personal" ]]; then
-  PERSONAL_PASS="$(node -e 'const c="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"; const r=require("crypto"); let s=""; for(let i=0;i<8;i++) s+=c[r.randomInt(0,c.length)]; console.log(s);')"
+  PERSONAL_PASS="$("$SERVICE_NODE_BIN" -e 'const c="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"; const r=require("crypto"); let s=""; for(let i=0;i<8;i++) s+=c[r.randomInt(0,c.length)]; console.log(s);')"
   log_info "Initializing database '${DB_FILE}' and writing personal account '${PERSONAL_EMAIL}'..."
 
   env -i \
@@ -469,9 +561,9 @@ if [[ "$APP_MODE" == "personal" ]]; then
     DB_PATH="$DB_FILE" \
     DB_FILE="$DB_FILE" \
     SQLITE_DB_PATH="$DB_FILE" \
-    DB_OWNER_UID="$CODE_OWNER_UID" \
-    DB_OWNER_GID="$CODE_OWNER_GID" \
-    node - "$INSTALL_DIR" "$DB_FILE" "$PERSONAL_EMAIL" "$PERSONAL_PASS" <<'NODE_EOF'
+    DB_OWNER_UID="$SERVICE_UID" \
+    DB_OWNER_GID="$SERVICE_GID" \
+    "$SERVICE_NODE_BIN" - "$INSTALL_DIR" "$DB_FILE" "$PERSONAL_EMAIL" "$PERSONAL_PASS" <<'NODE_EOF'
 const fs = require('fs');
 const path = require('path');
 
@@ -540,7 +632,7 @@ NODE_EOF
   log_success "Personal account written to ${DB_FILE}."
 fi
 
-apply_data_ownership
+apply_runtime_permissions
 
 # 13. Install global CLI wrapper (/usr/local/bin/hostshell)
 log_info "Installing CLI wrapper at ${CLI_BIN}..."
@@ -593,7 +685,7 @@ case "$cmd" in
       exec "$script_path" "$@"
     else
       echo "Update script not found in ${INSTALL_DIR}." >&2
-      echo "Pull the latest repository and re-run: sudo ./install.sh" >&2
+      echo "Pull the latest repository and re-run: sudo ./scripts/install.sh" >&2
       exit 1
     fi
     ;;
@@ -629,8 +721,8 @@ chown root:root "$CLI_BIN"
 chmod 755 "$CLI_BIN"
 log_success "CLI wrapper installed at ${CLI_BIN}."
 
-# 14. Create and start systemd service (hostshell.service)
-log_info "Configuring systemd service '${SERVICE_NAME}'..."
+# 14. Create and start hardened systemd service (hostshell.service)
+log_info "Configuring hardened systemd service '${SERVICE_NAME}'..."
 cat <<EOF > "/etc/systemd/system/${SERVICE_NAME}"
 [Unit]
 Description=HostShell Self-Hosted PaaS
@@ -641,10 +733,17 @@ Requires=docker.service
 Type=simple
 WorkingDirectory=${INSTALL_DIR}
 EnvironmentFile=${ENV_FILE}
-ExecStart=$(command -v node) ${INSTALL_DIR}/server.js
+ExecStart=${SERVICE_NODE_BIN} ${INSTALL_DIR}/server.js
 Restart=always
 RestartSec=5
-User=root
+User=${SERVICE_USER}
+Group=${SERVICE_GROUP}
+SupplementaryGroups=docker
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=${VAR_LIB_DIR} ${CADDY_CONF_DIR}
 
 [Install]
 WantedBy=multi-user.target
@@ -652,20 +751,45 @@ EOF
 
 systemctl daemon-reload
 systemctl enable --now "$SERVICE_NAME"
-apply_data_ownership
+apply_runtime_permissions
+
+# 15. Post-start smoke check
+log_info "Running post-start smoke check..."
+sleep 2
+if ! systemctl is-active --quiet "$SERVICE_NAME"; then
+  journalctl -u "$SERVICE_NAME" -n 25 --no-pager >&2 || true
+  log_error "Service '${SERVICE_NAME}' failed to stay active after startup."
+fi
+
+if command -v ss >/dev/null 2>&1; then
+  if ss -tln | grep -qE '127\.0\.0\.1:4000[[:space:]]'; then
+    log_success "Verified control plane is bound strictly to 127.0.0.1:4000."
+  else
+    log_warn "Port 4000 was not observed on 127.0.0.1 yet; verify with 'ss -tlnp | grep 4000'."
+  fi
+fi
+
+if curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:4000/"; then
+  log_success "Smoke check passed: HTTP 200 from http://127.0.0.1:4000/."
+else
+  log_warn "Smoke check did not receive 200 from http://127.0.0.1:4000/; check 'hostshell logs'."
+fi
+
 log_success "Service '${SERVICE_NAME}' started successfully!"
 
 echo ""
 echo -e "${GREEN}==========================================${NC}"
 echo -e "${GREEN}   HostShell Setup Completed Successfully ${NC}"
 echo -e "${GREEN}==========================================${NC}"
-echo "Dashboard URL    : http://${SERVER_IP}:4000"
+echo "Dashboard URL    : http://${SERVER_IP} (via Caddy -> 127.0.0.1:4000)"
 echo "Base Domain      : ${BASE_DOMAIN}"
 echo "App Mode         : ${APP_MODE}"
-echo "Runtime Dir      : ${INSTALL_DIR}"
+echo "Service Identity : ${SERVICE_USER}:${SERVICE_GROUP} (SupplementaryGroups=docker)"
+echo "Runtime Dir      : ${INSTALL_DIR} (root:root, read-only to service)"
 echo "Config File      : ${ENV_FILE} (root:root 0600)"
-echo "Database File    : ${DB_FILE} (${CODE_OWNER}:${CODE_GROUP} 0600)"
-echo "Persistent Data  : ${VAR_LIB_DIR}"
+echo "Database File    : ${DB_FILE} (${SERVICE_USER}:${SERVICE_GROUP} 0600)"
+echo "Persistent Data  : ${VAR_LIB_DIR} (${SERVICE_USER}:${SERVICE_GROUP})"
+echo "Caddy Config     : ${CADDYFILE} + ${CADDY_CONF_DIR}"
 echo "CLI Entrypoint   : hostshell status | logs | update | uninstall"
 
 if [[ "$APP_MODE" == "personal" ]]; then
