@@ -24,6 +24,7 @@ const {
     fetchLogs,
     checkContainersEndpoint
 } = require('../controllers/deployController');
+const { systemVersion } = require('../controllers/systemController');
 
 const deployRateLimit = createRateLimit(15, 5 * 60 * 1000, { keyPrefix: 'deploy' });
 const draftRateLimit = createRateLimit(60, 5 * 60 * 1000, { keyPrefix: 'draft' });
@@ -32,10 +33,25 @@ const dbSeedUploadRateLimit = createRateLimit(20, 5 * 60 * 1000, { keyPrefix: 'd
 const checkNameRateLimit = createRateLimit(60, 5 * 60 * 1000, { keyPrefix: 'check-name' });
 const serviceActionRateLimit = createRateLimit(15, 5 * 60 * 1000, { keyPrefix: 'service-action' });
 const serviceReadRateLimit = createRateLimit(120, 5 * 60 * 1000, { keyPrefix: 'service-read' });
+const versionReadRateLimit = createRateLimit(60, 5 * 60 * 1000, {
+    keyPrefix: 'system-version-read'
+});
+const versionRefreshRateLimit = createRateLimit(5, 15 * 60 * 1000, {
+    keyPrefix: 'system-version-refresh',
+    message: 'Too many manual update checks. Please wait a few minutes.'
+});
+
+function systemVersionRateLimit(req, res, next) {
+    const wantsRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    return wantsRefresh
+        ? versionRefreshRateLimit(req, res, next)
+        : versionReadRateLimit(req, res, next);
+}
 
 router.use(requireAuth);
 
 router.get('/system/status', systemStatus);
+router.get('/system/version', systemVersionRateLimit, systemVersion);
 router.get('/drafts', listProjectDrafts);
 router.post('/drafts', draftRateLimit, saveProjectDraft);
 router.delete('/drafts/:draftId', draftRateLimit, deleteProjectDraft);
