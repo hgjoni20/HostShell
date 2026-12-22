@@ -262,15 +262,19 @@ if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
     --exclude='builds/' \
     --exclude='node_modules/' \
     --exclude='docs/' \
-    --exclude='tests/' \
-    --exclude='test/' \
+    --exclude='tests' \
+    --exclude='test' \
     --exclude='*.test.js' \
     --exclude='scripts/smoke-test.js' \
     "${SOURCE_DIR}/" "${INSTALL_DIR}/"
 fi
 chown -R root:root "$INSTALL_DIR"
-chmod +x "${INSTALL_DIR}/"*.sh "${INSTALL_DIR}/scripts/"*.sh 2>/dev/null || true
-log_success "Application files synced to ${INSTALL_DIR} (read-only to ${SERVICE_USER})."
+if [[ -d "${INSTALL_DIR}/scripts" ]]; then
+  chown root:root "${INSTALL_DIR}/scripts/"*.sh 2>/dev/null || true
+  chmod 0700 "${INSTALL_DIR}/scripts/"*.sh 2>/dev/null || true
+fi
+chmod 0700 "${INSTALL_DIR}/"*.sh 2>/dev/null || true
+log_success "Application files synced to ${INSTALL_DIR} (read-only to ${SERVICE_USER}; scripts root-only 0700)."
 
 # 6. HostShell FHS directories, permissions & legacy DB migration
 log_info "Creating HostShell FHS directories under ${VAR_LIB_DIR}..."
