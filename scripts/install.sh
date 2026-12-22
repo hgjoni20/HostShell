@@ -263,6 +263,8 @@ if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
     --exclude='node_modules/' \
     --exclude='docs/' \
     --exclude='tests/' \
+    --exclude='test/' \
+    --exclude='*.test.js' \
     --exclude='scripts/smoke-test.js' \
     "${SOURCE_DIR}/" "${INSTALL_DIR}/"
 fi

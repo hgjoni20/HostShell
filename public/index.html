@@ -13,6 +13,7 @@
             <div class="breadcrumb">
                 <button type="button" id="brandHomeBtn" class="brand-home-btn" title="Go to Dashboard">
                     <span class="badge-type">HOSTSHELL</span>
+                    <span id="hostshellVersionBadge" class="tier-chip version-header-badge hidden"></span>
                 </button>
                 <h1 id="headerTitle">Deployment Workspace</h1>
             </div>
@@ -1143,7 +1144,7 @@
                 <section class="panel hidden" id="userTab-other">
                     <div class="panel-header">
                         <h2>Other Settings</h2>
-                        <p class="panel-subtitle">Workspace behavior and account lifecycle</p>
+                        <p class="panel-subtitle">Workspace behavior, release updates, and account lifecycle</p>
                     </div>
                     <div class="setting-row">
                         <div class="setting-info">
@@ -1156,6 +1157,30 @@
                                 <span class="slider"></span>
                             </label>
                             <span id="prefAutoPollLabel" class="toggle-label">Enabled</span>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <label>HostShell Version &amp; Updates</label>
+                            <p>Check for newer tagged releases from GitHub Releases without executing shell commands from the browser.</p>
+                        </div>
+                        <div class="setting-control version-control-stack">
+                            <div class="version-status-row">
+                                <span id="hsCurrentVersionBadge" class="tier-chip">v—</span>
+                                <span id="hsUpdateStatusBadge" class="state-badge hidden"></span>
+                                <button type="button" id="hsCheckUpdatesBtn" class="btn-secondary btn-compact">Check for Updates</button>
+                            </div>
+
+                            <div id="hsUpdateDetailsBox" class="version-update-box hidden">
+                                <div class="version-cli-row">
+                                    <input type="text" id="hsUpdateCliCommand" class="version-cli-input" value="sudo hostshell update" readonly>
+                                    <button type="button" id="hsCopyUpdateCmdBtn" class="btn-secondary btn-compact">Copy</button>
+                                    <a id="hsReleaseNotesLink" href="#" target="_blank" rel="noopener noreferrer" class="preview-link hidden">View Release ↗</a>
+                                </div>
+                                <pre id="hsReleaseNotesPreview" class="terminal-box version-release-notes hidden"></pre>
+                            </div>
+
+                            <span class="hint" id="hsVersionFeedback"></span>
                         </div>
                     </div>
                     <div class="setting-row">

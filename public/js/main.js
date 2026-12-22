@@ -18,11 +18,18 @@ import {
     clearDraftsOnLogout,
     saveDraftOnExitIfNeeded
 } from './deployForm.js';
-import { initUserSettingsModule, openUserSettings, syncUserSettingsInfo, applySavedPreferences } from './userSettings.js';
+import {
+    initUserSettingsModule,
+    openUserSettings,
+    syncUserSettingsInfo,
+    applySavedPreferences,
+    loadHostShellVersion
+} from './userSettings.js';
 import { initAuthModule, setAuthMode, showAuthGate, checkAuthOnLoad, performLogout } from './auth.js';
 
 document.addEventListener('DOMContentLoaded', () => {
     const headerTitle = document.getElementById('headerTitle');
+    const hostshellVersionBadge = document.getElementById('hostshellVersionBadge');
     const views = {
         auth: document.getElementById('authView'),
         dashboard: document.getElementById('workspaceView'),
@@ -104,7 +111,7 @@ document.addEventListener('DOMContentLoaded', () => {
             syncWorkloadModeUI();
             syncUserSettingsInfo();
             await fetchSystemStatus();
-            await Promise.all([fetchProjects(), loadSavedDrafts()]);
+            await Promise.all([fetchProjects(), loadSavedDrafts(), loadHostShellVersion(false)]);
         },
         onPollTick: async () => {
             if (isBuildWatchActive()) return;
@@ -112,6 +119,7 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         onLeaveWorkspace: () => {
             closeAccountDropdown();
+            hostshellVersionBadge?.classList.add('hidden');
             clearProjectsGrid();
             clearAllLogTerminals();
             clearDraftsOnLogout();

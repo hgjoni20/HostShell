@@ -53,6 +53,17 @@ let deleteAccountModalFeedback;
 let cancelDeleteAccountBtn;
 let confirmDeleteAccountBtn;
 
+let hostshellVersionBadge;
+let hsCurrentVersionBadge;
+let hsUpdateStatusBadge;
+let hsCheckUpdatesBtn;
+let hsUpdateDetailsBox;
+let hsUpdateCliCommand;
+let hsCopyUpdateCmdBtn;
+let hsReleaseNotesLink;
+let hsReleaseNotesPreview;
+let hsVersionFeedback;
+
 let usernameCheckTimer = null;
 let usernameCheckSeq = 0;
 
@@ -84,6 +95,15 @@ function normalizePxFontSize(rawVal) {
         return `${num}px`;
     }
     return '12px';
+}
+
+function isSafeHttpsUrl(rawUrl) {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+    try {
+        return new URL(rawUrl.trim()).protocol === 'https:';
+    } catch (_) {
+        return false;
+    }
 }
 
 export function applySavedPreferences() {
@@ -142,6 +162,97 @@ export function syncUserSettingsInfo() {
     if (profileProjectCount) {
         const count = state.cachedProjects.length;
         profileProjectCount.textContent = `${count} ${count === 1 ? 'project' : 'projects'}`;
+    }
+}
+
+export async function loadHostShellVersion(refresh = false) {
+    if (hsCheckUpdatesBtn) {
+        hsCheckUpdatesBtn.disabled = true;
+        hsCheckUpdatesBtn.textContent = refresh ? 'Checking...' : 'Check for Updates';
+    }
+    if (hsVersionFeedback && refresh) {
+        hsVersionFeedback.textContent = 'Checking GitHub Releases...';
+    }
+
+    try {
+        const url = refresh ? '/api/system/version?refresh=1' : '/api/system/version';
+        const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+        if (handleUnauthorized(res)) return;
+        const data = await parseJsonSafe(res);
+
+        if (!res.ok) {
+            if (hsVersionFeedback) {
+                hsVersionFeedback.textContent = data.error || 'Could not check for updates right now.';
+            }
+            return;
+        }
+
+        const currentLabel = data.currentVersion ? `v${data.currentVersion}` : 'v—';
+        if (hsCurrentVersionBadge) hsCurrentVersionBadge.textContent = currentLabel;
+        if (hostshellVersionBadge) {
+            hostshellVersionBadge.textContent = data.updateAvailable
+                ? `${currentLabel} • Update`
+                : currentLabel;
+            hostshellVersionBadge.classList.remove('hidden');
+        }
+
+        if (data.updateAvailable && data.latestVersion) {
+            if (hsUpdateStatusBadge) {
+                hsUpdateStatusBadge.textContent = `Update available: v${data.latestVersion}`;
+                hsUpdateStatusBadge.className = 'state-badge live';
+                hsUpdateStatusBadge.classList.remove('hidden');
+            }
+            hsUpdateDetailsBox?.classList.remove('hidden');
+            if (hsUpdateCliCommand) {
+                hsUpdateCliCommand.value = 'sudo hostshell update';
+            }
+            if (hsReleaseNotesLink) {
+                if (isSafeHttpsUrl(data.releaseUrl)) {
+                    hsReleaseNotesLink.href = data.releaseUrl;
+                    hsReleaseNotesLink.classList.remove('hidden');
+                } else {
+                    hsReleaseNotesLink.removeAttribute('href');
+                    hsReleaseNotesLink.classList.add('hidden');
+                }
+            }
+            if (hsReleaseNotesPreview) {
+                if (data.changelog && String(data.changelog).trim()) {
+                    hsReleaseNotesPreview.textContent = String(data.changelog).trim();
+                    hsReleaseNotesPreview.classList.remove('hidden');
+                } else {
+                    hsReleaseNotesPreview.textContent = '';
+                    hsReleaseNotesPreview.classList.add('hidden');
+                }
+            }
+            if (hsVersionFeedback) {
+                const publishedDate = data.publishedAt ? new Date(data.publishedAt) : null;
+                hsVersionFeedback.textContent =
+                    publishedDate && !Number.isNaN(publishedDate.getTime())
+                        ? `Published: ${publishedDate.toLocaleDateString()}`
+                        : '';
+            }
+        } else {
+            if (hsUpdateStatusBadge) {
+                hsUpdateStatusBadge.textContent = data.error ? 'Offline / Unchecked' : 'Up to date';
+                hsUpdateStatusBadge.className = 'state-badge';
+                hsUpdateStatusBadge.classList.remove('hidden');
+            }
+            hsUpdateDetailsBox?.classList.add('hidden');
+            if (hsVersionFeedback) {
+                hsVersionFeedback.textContent = data.error
+                    ? `Update check unavailable: ${data.error}`
+                    : (data.cached ? 'Showing cached release status (6h TTL).' : 'Running the latest release.');
+            }
+        }
+    } catch (err) {
+        if (hsVersionFeedback) {
+            hsVersionFeedback.textContent = `Offline or unreachable: ${err.message}`;
+        }
+    } finally {
+        if (hsCheckUpdatesBtn) {
+            hsCheckUpdatesBtn.disabled = false;
+            hsCheckUpdatesBtn.textContent = 'Check for Updates';
+        }
     }
 }
 
@@ -398,6 +509,7 @@ function closeDeleteAccountModal() {
 
 export function openUserSettings(tab = 'profile') {
     syncUserSettingsInfo();
+    loadHostShellVersion(false);
     setUserTab(tab);
     if (profileSaveFeedback) profileSaveFeedback.textContent = '';
     if (deleteAccountFeedback) deleteAccountFeedback.textContent = '';
@@ -458,6 +570,17 @@ export function initUserSettingsModule(callbacks = {}) {
     cancelDeleteAccountBtn = document.getElementById('cancelDeleteAccountBtn');
     confirmDeleteAccountBtn = document.getElementById('confirmDeleteAccountBtn');
 
+    hostshellVersionBadge = document.getElementById('hostshellVersionBadge');
+    hsCurrentVersionBadge = document.getElementById('hsCurrentVersionBadge');
+    hsUpdateStatusBadge = document.getElementById('hsUpdateStatusBadge');
+    hsCheckUpdatesBtn = document.getElementById('hsCheckUpdatesBtn');
+    hsUpdateDetailsBox = document.getElementById('hsUpdateDetailsBox');
+    hsUpdateCliCommand = document.getElementById('hsUpdateCliCommand');
+    hsCopyUpdateCmdBtn = document.getElementById('hsCopyUpdateCmdBtn');
+    hsReleaseNotesLink = document.getElementById('hsReleaseNotesLink');
+    hsReleaseNotesPreview = document.getElementById('hsReleaseNotesPreview');
+    hsVersionFeedback = document.getElementById('hsVersionFeedback');
+
     navigateTo = callbacks.navigateTo || (() => {});
     onSignOut = callbacks.onSignOut || (async () => {});
     onOpenProject = callbacks.onOpenProject || (() => {});
@@ -513,6 +636,21 @@ export function initUserSettingsModule(callbacks = {}) {
     prefAutoPoll?.addEventListener('change', () => {
         savePrefs({ autoPoll: prefAutoPoll.checked });
         applySavedPreferences();
+    });
+
+    hsCheckUpdatesBtn?.addEventListener('click', () => {
+        loadHostShellVersion(true);
+    });
+
+    hsCopyUpdateCmdBtn?.addEventListener('click', async () => {
+        const cmd = hsUpdateCliCommand?.value || 'sudo hostshell update';
+        try {
+            await navigator.clipboard.writeText(cmd);
+            if (hsVersionFeedback) hsVersionFeedback.textContent = 'Copied: sudo hostshell update';
+        } catch (_) {
+            hsUpdateCliCommand?.select();
+            if (hsVersionFeedback) hsVersionFeedback.textContent = 'Select and copy the command manually.';
+        }
     });
 
     securitySignOutBtn?.addEventListener('click', onSignOut);
