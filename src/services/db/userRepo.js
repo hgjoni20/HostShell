@@ -127,6 +127,20 @@ function deleteSessionByHash(tokenHash) {
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
 }
 
+function deleteSessionsByUserId(userId) {
+    return db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId).changes;
+}
+
+const updateUserPasswordAndRevokeSessionsTx = db.transaction((userId, nextHash) => {
+    const info = db.prepare('UPDATE users SET hash = ? WHERE id = ?').run(nextHash, userId);
+    const revokedSessions = db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId).changes;
+    return { updated: info.changes > 0, revokedSessions };
+});
+
+function updateUserPasswordAndRevokeSessions(userId, nextHash) {
+    return updateUserPasswordAndRevokeSessionsTx(userId, nextHash);
+}
+
 function purgeExpiredSessions() {
     db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
 }
@@ -145,5 +159,7 @@ module.exports = {
     insertSession,
     findActiveSession,
     deleteSessionByHash,
+    deleteSessionsByUserId,
+    updateUserPasswordAndRevokeSessions,
     purgeExpiredSessions
 };

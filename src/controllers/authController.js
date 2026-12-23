@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const dbService = require('../services/dbService');
 const {
     db,
     createUnverifiedUser,
@@ -12,7 +13,7 @@ const {
     setUserOtp,
     incrementUserOtpAttempts,
     markUserEmailVerified
-} = require('../services/dbService');
+} = dbService;
 const {
     SESSION_COOKIE_NAME,
     OTP_MAX_ATTEMPTS,
@@ -38,6 +39,8 @@ const { DB_SEED_STAGING_DIR } = require('../services/dbProvisionService');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{1,28}[a-z0-9]$/;
+const DUMMY_OTP_HASH = '0'.repeat(64);
+const GENERIC_VERIFY_ERROR = 'Invalid or expired verification code.';
 
 function isRegistrationDisabled() {
     return process.env.PERSONAL_MODE === 'true' || process.env.ALLOW_REGISTRATION === 'false';
@@ -51,6 +54,14 @@ function isMailDeliveryReady() {
     return typeof mailService.isMailConfigured === 'function'
         ? mailService.isMailConfigured()
         : true;
+}
+
+function isUniqueConstraintError(err) {
+    return (
+        err?.code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+        err?.code === 'SQLITE_CONSTRAINT_PRIMARYKEY' ||
+        String(err?.message || '').includes('UNIQUE')
+    );
 }
 
 function normalizeNamePart(raw) {
@@ -135,22 +146,24 @@ async function register(req, res, next) {
             });
         }
 
-        const neutralMessage = 'If this email can be registered, a 6-digit verification code has been sent.';
-        const existing = getUserByEmail(email);
-        if (existing) {
-            return res.status(202).json({
-                success: true,
-                requiresVerification: true,
-                email,
-                message: neutralMessage
-            });
-        }
-
         const mxOk = await hasValidEmailDomainMx(email);
         if (!mxOk) {
             return res.status(400).json({
                 success: false,
                 error: 'Email domain cannot receive mail. Please use a valid email address.'
+            });
+        }
+
+        const neutralMessage = 'If this email can be registered, a 6-digit verification code has been sent.';
+        const existing = getUserByEmail(email);
+        if (existing) {
+            // Equalize password-hashing work to reduce timing-based account enumeration
+            await hashPassword(password);
+            return res.status(202).json({
+                success: true,
+                requiresVerification: true,
+                email,
+                message: neutralMessage
             });
         }
 
@@ -160,7 +173,21 @@ async function register(req, res, next) {
         const sentAt = new Date().toISOString();
         const passwordHash = await hashPassword(password);
 
-        createUnverifiedUser(email, passwordHash, codeHash, expiresAt, sentAt);
+        try {
+            createUnverifiedUser(email, passwordHash, codeHash, expiresAt, sentAt);
+        } catch (insertErr) {
+            // Handle concurrent registration race condition without leaking existence or returning 500
+            if (isUniqueConstraintError(insertErr)) {
+                return res.status(202).json({
+                    success: true,
+                    requiresVerification: true,
+                    email,
+                    message: neutralMessage
+                });
+            }
+            throw insertErr;
+        }
+
         await sendVerificationCodeEmail(email, code);
 
         return res.status(202).json({
@@ -201,35 +228,21 @@ async function verifyEmail(req, res, next) {
         }
 
         const user = getUserByEmail(email);
-        if (!user) {
-            return res.status(400).json({ success: false, error: 'Invalid email or verification code.' });
-        }
+        const canAttemptOtp = Boolean(
+            user &&
+            user.email_verified !== 1 &&
+            user.otp_code_hash &&
+            user.otp_expires_at &&
+            Date.parse(user.otp_expires_at) > Date.now() &&
+            user.otp_attempts < OTP_MAX_ATTEMPTS
+        );
 
-        if (user.email_verified === 1) {
+        if (!canAttemptOtp) {
+            // Constant-time dummy comparison + indistinguishable 400 response prevent account/state enumeration
+            verifyOtpCode(email, code, DUMMY_OTP_HASH);
             return res.status(400).json({
                 success: false,
-                error: 'Email is already verified. Please sign in.'
-            });
-        }
-
-        if (!user.otp_code_hash || !user.otp_expires_at) {
-            return res.status(400).json({
-                success: false,
-                error: 'No active verification code found. Click Resend Code to get a new one.'
-            });
-        }
-
-        if (Date.parse(user.otp_expires_at) <= Date.now()) {
-            return res.status(400).json({
-                success: false,
-                error: 'Verification code has expired. Click Resend Code to request a new code.'
-            });
-        }
-
-        if (user.otp_attempts >= OTP_MAX_ATTEMPTS) {
-            return res.status(429).json({
-                success: false,
-                error: 'Too many invalid attempts. Click Resend Code to generate a fresh code.'
+                error: GENERIC_VERIFY_ERROR
             });
         }
 
@@ -238,7 +251,7 @@ async function verifyEmail(req, res, next) {
             incrementUserOtpAttempts(user.id);
             return res.status(400).json({
                 success: false,
-                error: 'Invalid 6-digit verification code.'
+                error: GENERIC_VERIFY_ERROR
             });
         }
 
@@ -288,10 +301,10 @@ async function resendCode(req, res, next) {
 
         const elapsed = getSecondsSince(user.otp_last_sent_at);
         if (elapsed < OTP_RESEND_COOLDOWN_SECONDS) {
-            const waitSec = OTP_RESEND_COOLDOWN_SECONDS - elapsed;
-            return res.status(429).json({
-                success: false,
-                error: `Please wait ${waitSec}s before requesting another code.`
+            // Suppress resend during cooldown without exposing account existence via a distinct 429 oracle
+            return res.status(200).json({
+                success: true,
+                message: genericMessage
             });
         }
 
@@ -395,6 +408,14 @@ function me(req, res) {
 function checkUsername(req, res) {
     const cookies = parseCookies(req.headers.cookie);
     const sessionUser = resolveSessionUser(cookies[SESSION_COOKIE_NAME]);
+
+    if (isRegistrationDisabled() && !sessionUser) {
+        return res.status(403).json({
+            success: false,
+            error: 'Unauthenticated username checks are disabled on this server.'
+        });
+    }
+
     const username = normalizeUsername(req.query?.username);
 
     if (!USERNAME_REGEX.test(username)) {
@@ -473,7 +494,7 @@ function updateProfile(req, res, next) {
             user: formatUserPayload(updated)
         });
     } catch (err) {
-        if (String(err?.message || '').includes('UNIQUE')) {
+        if (isUniqueConstraintError(err)) {
             return res.status(409).json({
                 success: false,
                 error: 'Username is already in use.'
@@ -502,6 +523,12 @@ async function changePassword(req, res, next) {
         if (!currentPassword) {
             return res.status(400).json({ success: false, error: 'Current password is required.' });
         }
+        if (currentPassword.length > 128) {
+            return res.status(400).json({
+                success: false,
+                error: 'Current password must be at most 128 characters.'
+            });
+        }
         if (newPassword.length < 8 || newPassword.length > 128) {
             return res.status(400).json({
                 success: false,
@@ -520,7 +547,20 @@ async function changePassword(req, res, next) {
         }
 
         const nextHash = await hashPassword(newPassword);
-        db.prepare('UPDATE users SET hash = ? WHERE id = ?').run(nextHash, user.id);
+
+        if (typeof dbService.updateUserPasswordAndRevokeSessions === 'function') {
+            dbService.updateUserPasswordAndRevokeSessions(user.id, nextHash);
+        } else {
+            const atomicUpdate = db.transaction((targetUserId, passwordHash) => {
+                db.prepare('UPDATE users SET hash = ? WHERE id = ?').run(passwordHash, targetUserId);
+                db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetUserId);
+            });
+            atomicUpdate(user.id, nextHash);
+        }
+
+        // Rotate session: invalidate all previous cookies (including stolen ones) and issue a fresh cookie to this caller
+        const { rawToken } = createSession(user.id);
+        res.setHeader('Set-Cookie', buildSessionCookie(rawToken, req));
 
         return res.json({
             success: true,
