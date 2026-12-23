@@ -257,14 +257,20 @@ mkdir -p "$INSTALL_DIR"
 if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
   rsync -a --delete \
     --exclude='.git/' \
+    --exclude='.github/' \
+    --exclude='.gitattributes' \
     --exclude='.env' \
     --exclude='data/' \
+    --exclude='caddy-conf/' \
     --exclude='builds/' \
     --exclude='node_modules/' \
+    --exclude='assets/' \
     --exclude='docs/' \
-    --exclude='tests' \
-    --exclude='test' \
+    --exclude='tests/' \
+    --exclude='test/' \
     --exclude='*.test.js' \
+    --exclude='*.md' \
+    --exclude='docker-compose.test.yml' \
     --exclude='scripts/smoke-test.js' \
     "${SOURCE_DIR}/" "${INSTALL_DIR}/"
 fi
