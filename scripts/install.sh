@@ -336,7 +336,7 @@ BASE_DOMAIN="${INPUT_DOMAIN:-${SERVER_IP}.nip.io}"
 echo ""
 echo "Select HostShell mode:"
 echo "  1) personal  - Single personal admin account (admin@hostshell.local), no OTP needed"
-echo "  2) multiuser - Multi-user registration with SMTP OTP verification"
+echo "  2) multiuser - Multi-user registration with Resend email OTP verification"
 read -rp "Choose mode [1=personal / 2=multiuser] (default: 1): " MODE_CHOICE
 
 case "${MODE_CHOICE:-1}" in
@@ -352,26 +352,16 @@ case "${MODE_CHOICE:-1}" in
     ;;
 esac
 
-SMTP_HOST=""
-SMTP_PORT=""
-SMTP_SECURE="false"
-SMTP_USER=""
-SMTP_PASS=""
-SMTP_FROM=""
+RESEND_API_KEY_INPUT=""
+MAIL_FROM_INPUT=""
 
 if [[ "$APP_MODE" == "multiuser" ]]; then
   echo ""
-  log_info "Configure SMTP settings for OTP email verification:"
-  read -rp "SMTP Host (e.g. smtp.gmail.com): " SMTP_HOST
-  read -rp "SMTP Port [587]: " INPUT_SMTP_PORT
-  SMTP_PORT="${INPUT_SMTP_PORT:-587}"
-  read -rp "SMTP Secure / SSL-TLS on 465? (true/false) [false]: " INPUT_SMTP_SEC
-  SMTP_SECURE="${INPUT_SMTP_SEC:-false}"
-  read -rp "SMTP Username / Email: " SMTP_USER
-  read -rsp "SMTP Password / App Password: " SMTP_PASS
+  log_info "Configure Resend email delivery for OTP verification (https://resend.com):"
+  read -rsp "Resend API Key (re_...) [leave blank to keep existing]: " RESEND_API_KEY_INPUT
   echo ""
-  read -rp "SMTP From Address [${SMTP_USER:-noreply@${BASE_DOMAIN}}]: " INPUT_SMTP_FROM
-  SMTP_FROM="${INPUT_SMTP_FROM:-${SMTP_USER:-noreply@${BASE_DOMAIN}}}"
+  read -rp "Mail From Address [HostShell <noreply@${BASE_DOMAIN}>]: " INPUT_MAIL_FROM
+  MAIL_FROM_INPUT="${INPUT_MAIL_FROM:-HostShell <noreply@${BASE_DOMAIN}>}"
 fi
 
 mkdir -p "$CONFIG_DIR"
@@ -465,12 +455,22 @@ set_env_var "BACKUP_DIR" "$BACKUP_DIR"
 set_env_var "SERVICES_BACKUP_DIR" "$SERVICES_BACKUP_DIR"
 
 if [[ "$APP_MODE" == "multiuser" ]]; then
-  set_env_var "SMTP_HOST" "$SMTP_HOST"
-  set_env_var "SMTP_PORT" "$SMTP_PORT"
-  set_env_var "SMTP_SECURE" "$SMTP_SECURE"
-  set_env_var "SMTP_USER" "$SMTP_USER"
-  set_env_var "SMTP_PASS" "$SMTP_PASS"
-  set_env_var "SMTP_FROM" "$SMTP_FROM"
+  if [[ -n "$RESEND_API_KEY_INPUT" ]]; then
+    set_env_var "RESEND_API_KEY" "$RESEND_API_KEY_INPUT"
+  fi
+  if [[ -n "$MAIL_FROM_INPUT" ]]; then
+    MAIL_FROM_CLEAN="${MAIL_FROM_INPUT#\"}"
+    MAIL_FROM_CLEAN="${MAIL_FROM_CLEAN%\"}"
+    MAIL_FROM_CLEAN="${MAIL_FROM_CLEAN#\'}"
+    MAIL_FROM_CLEAN="${MAIL_FROM_CLEAN%\'}"
+    set_env_var "MAIL_FROM" "\"${MAIL_FROM_CLEAN}\""
+  fi
+
+  FINAL_RESEND_KEY="$(get_env_var "RESEND_API_KEY")"
+  FINAL_MAIL_FROM="$(get_env_var "MAIL_FROM")"
+  if [[ -z "$FINAL_RESEND_KEY" || -z "$FINAL_MAIL_FROM" ]]; then
+    log_warn "RESEND_API_KEY or MAIL_FROM is not configured. Multi-user registration will fail closed (HTTP 503) until both are set in ${ENV_FILE}."
+  fi
 fi
 
 # 9. Optional PostgreSQL container

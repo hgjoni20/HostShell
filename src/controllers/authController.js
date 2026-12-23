@@ -31,7 +31,8 @@ const {
     buildSessionCookie,
     buildClearSessionCookie
 } = require('../services/authService');
-const { sendVerificationCodeEmail } = require('../services/mailService');
+const mailService = require('../services/mailService');
+const { sendVerificationCodeEmail } = mailService;
 const { activeDeploys } = require('../services/deployPipelineService');
 const { DB_SEED_STAGING_DIR } = require('../services/dbProvisionService');
 
@@ -44,6 +45,12 @@ function isRegistrationDisabled() {
 
 function normalizeEmail(raw) {
     return String(raw || '').trim().toLowerCase();
+}
+
+function isMailDeliveryReady() {
+    return typeof mailService.isMailConfigured === 'function'
+        ? mailService.isMailConfigured()
+        : true;
 }
 
 function normalizeNamePart(raw) {
@@ -107,6 +114,13 @@ async function register(req, res, next) {
             });
         }
 
+        if (!isMailDeliveryReady()) {
+            return res.status(503).json({
+                success: false,
+                error: 'Email verification service is not configured on this server.'
+            });
+        }
+
         const email = normalizeEmail(req.body?.email);
         const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -156,6 +170,12 @@ async function register(req, res, next) {
             message: neutralMessage
         });
     } catch (err) {
+        if (err && err.code === 'MAIL_NOT_CONFIGURED') {
+            return res.status(503).json({
+                success: false,
+                error: 'Email verification service is not configured on this server.'
+            });
+        }
         next(err);
     }
 }
@@ -245,6 +265,13 @@ async function resendCode(req, res, next) {
             });
         }
 
+        if (!isMailDeliveryReady()) {
+            return res.status(503).json({
+                success: false,
+                error: 'Email verification service is not configured on this server.'
+            });
+        }
+
         const email = normalizeEmail(req.body?.email);
         if (!email || !EMAIL_REGEX.test(email)) {
             return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
@@ -281,6 +308,12 @@ async function resendCode(req, res, next) {
             message: genericMessage
         });
     } catch (err) {
+        if (err && err.code === 'MAIL_NOT_CONFIGURED') {
+            return res.status(503).json({
+                success: false,
+                error: 'Email verification service is not configured on this server.'
+            });
+        }
         next(err);
     }
 }
@@ -301,6 +334,12 @@ async function login(req, res, next) {
 
         if (user.email_verified !== 1) {
             if (getSecondsSince(user.otp_last_sent_at) >= OTP_RESEND_COOLDOWN_SECONDS) {
+                if (!isMailDeliveryReady()) {
+                    return res.status(503).json({
+                        success: false,
+                        error: 'Email verification service is not configured on this server.'
+                    });
+                }
                 const code = generateSixDigitCode();
                 const codeHash = hashOtpCode(user.email, code);
                 const expiresAt = getOtpExpiryIso();
@@ -325,6 +364,12 @@ async function login(req, res, next) {
             user: formatUserPayload(user)
         });
     } catch (err) {
+        if (err && err.code === 'MAIL_NOT_CONFIGURED') {
+            return res.status(503).json({
+                success: false,
+                error: 'Email verification service is not configured on this server.'
+            });
+        }
         next(err);
     }
 }
