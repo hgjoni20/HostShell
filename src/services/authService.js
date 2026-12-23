@@ -4,6 +4,7 @@ const {
     insertSession,
     findActiveSession,
     deleteSessionByHash,
+    deleteSessionsByUserId,
     purgeExpiredSessions
 } = require('./dbService');
 
@@ -131,6 +132,11 @@ function revokeSession(rawToken) {
     deleteSessionByHash(hashToken(rawToken));
 }
 
+function revokeAllUserSessions(userId) {
+    if (!userId) return 0;
+    return deleteSessionsByUserId(userId);
+}
+
 function parseCookies(cookieHeader) {
     const cookies = {};
     if (!cookieHeader || typeof cookieHeader !== 'string') return cookies;
@@ -196,6 +202,7 @@ module.exports = {
     createSession,
     resolveSessionUser,
     revokeSession,
+    revokeAllUserSessions,
     parseCookies,
     buildSessionCookie,
     buildClearSessionCookie
