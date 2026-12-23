@@ -2,6 +2,7 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { normalizeServiceName } = require('../caddyService');
 const { cleanupOrphanIsolatedNetworks } = require('./client');
+const { buildDockerCliEnv } = require('./builder');
 
 const execFileAsync = promisify(execFile);
 
@@ -30,6 +31,7 @@ async function pruneDockerArtifacts(options = {}) {
     const onRaw = typeof options.onRaw === 'function' ? options.onRaw : () => {};
     const maxAgeHours = Math.max(1, Number(options.maxAgeHours || CACHE_MAX_AGE_HOURS));
     const keepStorage = String(options.keepStorage || CACHE_KEEP_STORAGE).trim();
+    const dockerEnv = buildDockerCliEnv();
 
     isPruneRunning = true;
     const result = {
@@ -44,8 +46,8 @@ async function pruneDockerArtifacts(options = {}) {
         try {
             const { stdout } = await execFileAsync(
                 'docker',
-                ['image', 'prune', '-f'],
-                { timeout: PRUNE_TIMEOUT_MS }
+                ['image', 'prune', '--force'],
+                { timeout: PRUNE_TIMEOUT_MS, env: dockerEnv }
             );
             result.images = formatSummaryLine(stdout);
             onRaw(`[CLEANUP] Dangling images: ${result.images}`);
@@ -55,7 +57,7 @@ async function pruneDockerArtifacts(options = {}) {
 
         // 2. Prune build cache older than retention window while keeping recent cache budget
         const cacheArgs = [
-            'builder', 'prune', '-f',
+            'builder', 'prune', '--force',
             '--filter', `until=${maxAgeHours}h`
         ];
         if (keepStorage) {
@@ -63,7 +65,10 @@ async function pruneDockerArtifacts(options = {}) {
         }
 
         try {
-            const { stdout } = await execFileAsync('docker', cacheArgs, { timeout: PRUNE_TIMEOUT_MS });
+            const { stdout } = await execFileAsync('docker', cacheArgs, {
+                timeout: PRUNE_TIMEOUT_MS,
+                env: dockerEnv
+            });
             result.buildCache = formatSummaryLine(stdout);
             onRaw(`[CLEANUP] Build cache: ${result.buildCache}`);
         } catch (err) {
@@ -72,8 +77,8 @@ async function pruneDockerArtifacts(options = {}) {
                 try {
                     const { stdout } = await execFileAsync(
                         'docker',
-                        ['builder', 'prune', '-f', '--filter', `until=${maxAgeHours}h`],
-                        { timeout: PRUNE_TIMEOUT_MS }
+                        ['builder', 'prune', '--force', '--filter', `until=${maxAgeHours}h`],
+                        { timeout: PRUNE_TIMEOUT_MS, env: dockerEnv }
                     );
                     result.buildCache = formatSummaryLine(stdout);
                     onRaw(`[CLEANUP] Build cache: ${result.buildCache}`);
@@ -110,7 +115,10 @@ async function removeServiceImage(serviceName) {
     const prefix = (process.env.IMAGE_PREFIX || 'minipaas').trim() || 'minipaas';
     const imageTag = `${prefix}/${cleanName}:latest`;
 
-    await execFileAsync('docker', ['rmi', '-f', imageTag], { timeout: 20000 }).catch(() => {});
+    await execFileAsync('docker', ['rmi', '--force', imageTag], {
+        timeout: 20000,
+        env: buildDockerCliEnv()
+    }).catch(() => {});
 }
 
 function startDockerCleanupScheduler() {

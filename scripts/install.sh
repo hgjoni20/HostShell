@@ -91,7 +91,7 @@ apply_runtime_permissions() {
   mkdir -p \
     "$DATA_DIR" "$SQLITE_DIR" "$BACKUP_DIR" \
     "$SERVICES_BACKUP_DIR" "$BUILDS_DIR" "$STATIC_DIR" \
-    "$CADDY_CONF_DIR"
+    "$CADDY_CONF_DIR" "${VAR_LIB_DIR}/.docker" "${VAR_LIB_DIR}/.config/git"
 
   chown -R "${SERVICE_USER}:${SERVICE_GROUP}" "$VAR_LIB_DIR" "$CADDY_CONF_DIR"
 
@@ -99,8 +99,8 @@ apply_runtime_permissions() {
   # 755 on SQLITE_DIR and BUILDS_DIR for container mounts/build staging
   chmod 755 "$VAR_LIB_DIR" "$SQLITE_DIR" "$BUILDS_DIR" "$STATIC_DIR" "$CADDY_CONF_DIR"
 
-  # 700 on sensitive control-plane DB and backup directories
-  chmod 700 "$DATA_DIR" "$BACKUP_DIR" "$SERVICES_BACKUP_DIR"
+  # 700 on sensitive control-plane DB, backup, and CLI config directories
+  chmod 700 "$DATA_DIR" "$BACKUP_DIR" "$SERVICES_BACKUP_DIR" "${VAR_LIB_DIR}/.docker" "${VAR_LIB_DIR}/.config"
 
   if [[ -f "$DB_FILE" ]]; then
     chown "${SERVICE_USER}:${SERVICE_GROUP}" "$DB_FILE"
@@ -451,6 +451,8 @@ set_env_var "STATIC_DIR" "$STATIC_DIR"
 set_env_var "DOCKER_NETWORK" "$DOCKER_NET"
 set_env_var "DOCKER_DB_NETWORK" "$DOCKER_DB_NET"
 set_env_var "SQLITE_DATA_DIR" "$SQLITE_DIR"
+set_env_var "SQLITE_UID" "1000"
+set_env_var "SQLITE_GID" "$SERVICE_GID"
 set_env_var "BACKUP_DIR" "$BACKUP_DIR"
 set_env_var "SERVICES_BACKUP_DIR" "$SERVICES_BACKUP_DIR"
 
@@ -739,12 +741,17 @@ Requires=docker.service
 Type=simple
 WorkingDirectory=${INSTALL_DIR}
 EnvironmentFile=${ENV_FILE}
+Environment=HOME=${VAR_LIB_DIR}
+Environment=DOCKER_CONFIG=${VAR_LIB_DIR}/.docker
+Environment=XDG_CONFIG_HOME=${VAR_LIB_DIR}/.config
 ExecStart=${SERVICE_NODE_BIN} ${INSTALL_DIR}/server.js
 Restart=always
 RestartSec=5
 User=${SERVICE_USER}
 Group=${SERVICE_GROUP}
 SupplementaryGroups=docker
+AmbientCapabilities=CAP_CHOWN CAP_FOWNER
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
