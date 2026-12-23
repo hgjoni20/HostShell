@@ -15,20 +15,110 @@ const {
     buildPrimaryServiceUrl,
     runDeployPipeline
 } = require('../../services/deployPipelineService');
+const { findForbiddenMountField } = require('../../middlewares/validate/serviceValidators');
 const {
     PROJECT_DRAFT_ID_REGEX,
     sanitizeHealthCheckPath,
     buildRestoredDatabaseConfig
 } = require('./helpers');
 
+function buildSanitizedDeployConfig(raw = {}, options = {}) {
+    const {
+        userId,
+        serviceName,
+        computePlan = 'standard',
+        isStatic = false,
+        repoUrlOverride = null,
+        branchOverride = null,
+        internalPortOverride = null,
+        envOverride = null,
+        maintenanceModeOverride = null
+    } = options;
+
+    const rawGeneral = raw.general && typeof raw.general === 'object' ? raw.general : {};
+    const rawBuild = raw.build && typeof raw.build === 'object' ? raw.build : {};
+    const rawDeploy = raw.deploy && typeof raw.deploy === 'object' ? raw.deploy : {};
+    const rawNetworking = raw.networking && typeof raw.networking === 'object' ? raw.networking : {};
+    const rawOperations = raw.operations && typeof raw.operations === 'object' ? raw.operations : {};
+    const rawEnv = envOverride !== null
+        ? envOverride
+        : (raw.environment && typeof raw.environment === 'object' && !Array.isArray(raw.environment)
+            ? raw.environment
+            : {});
+
+    const publishDir = rawBuild.publishDirectory ?? rawDeploy.publishDirectory ?? (isStatic ? '.' : '');
+    const normalizedPublishDir = String(publishDir || (isStatic ? '.' : '')).trim();
+    const internalPort = isStatic
+        ? 80
+        : Number(internalPortOverride ?? rawNetworking.internalPort ?? 3000);
+
+    // Strictly allowlisted configuration: never copies client-supplied database,
+    // persistentStorage, mounts, volumes, binds, hostConfig, or spoofed userId.
+    return {
+        userId,
+        general: {
+            name: serviceName,
+            computePlan,
+            ...(typeof rawGeneral.runtime === 'string' && rawGeneral.runtime.trim()
+                ? { runtime: rawGeneral.runtime.trim() }
+                : {})
+        },
+        build: {
+            repoUrl: String(repoUrlOverride ?? rawBuild.repoUrl ?? '').trim(),
+            branch: String(branchOverride ?? rawBuild.branch ?? 'main').trim() || 'main',
+            rootDirectory: String(rawBuild.rootDirectory || '').trim(),
+            publishDirectory: normalizedPublishDir,
+            buildCommand: String(rawBuild.buildCommand || '').trim()
+        },
+        deploy: {
+            preDeployCommand: String(rawDeploy.preDeployCommand || '').trim(),
+            startCommand: String(rawDeploy.startCommand || '').trim(),
+            publishDirectory: normalizedPublishDir,
+            healthCheckPath: isStatic ? '/' : sanitizeHealthCheckPath(rawDeploy.healthCheckPath)
+        },
+        networking: {
+            internalPort,
+            customDomain: String(rawNetworking.customDomain || '').trim().toLowerCase()
+        },
+        environment: isStatic ? {} : { ...rawEnv },
+        operations: {
+            maintenanceMode: maintenanceModeOverride !== null
+                ? Boolean(maintenanceModeOverride)
+                : Boolean(rawOperations.maintenanceMode)
+        }
+    };
+}
+
 async function createOrDeployService(req, res, next) {
-    const config = req.body;
-    const serviceName = config.general.name;
+    const rawBody = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+
+    // Defense-in-depth: refuse untrusted mount/storage/database fields even if middleware is bypassed
+    const forbiddenField = findForbiddenMountField(rawBody);
+    if (forbiddenField) {
+        return res.status(400).json({
+            success: false,
+            error: `Client-supplied mount or storage configuration ("${forbiddenField}") is not allowed.`
+        });
+    }
+    if (rawBody.database !== undefined && rawBody.database !== null) {
+        const isPlainObj = typeof rawBody.database === 'object' && !Array.isArray(rawBody.database);
+        const disallowedDbKeys = isPlainObj
+            ? Object.keys(rawBody.database).filter((k) => k !== 'draftId')
+            : ['database'];
+        if (!isPlainObj || disallowedDbKeys.length > 0) {
+            return res.status(400).json({
+                success: false,
+                error: 'Client-supplied database mount or engine configuration is not allowed.'
+            });
+        }
+    }
+
+    const serviceName = rawBody.general?.name;
     const userId = req.user.id;
-    const computePlan = config.general.computePlan || 'standard';
+    const computePlan = rawBody.general?.computePlan || 'standard';
     const isStatic = computePlan === 'static';
-    const draftId = config.databaseDraftId || config.database?.draftId || null;
-    const projectDraftId = config.projectDraftId ? String(config.projectDraftId).trim() : '';
+    const draftId = rawBody.databaseDraftId || rawBody.database?.draftId || null;
+    const projectDraftId = rawBody.projectDraftId ? String(rawBody.projectDraftId).trim() : '';
 
     if (activeDeploys.has(serviceName)) {
         return res.status(409).json({
@@ -37,7 +127,14 @@ async function createOrDeployService(req, res, next) {
         });
     }
 
-    const customDomain = String(config.networking?.customDomain || '').trim().toLowerCase();
+    const config = buildSanitizedDeployConfig(rawBody, {
+        userId,
+        serviceName,
+        computePlan,
+        isStatic
+    });
+
+    const customDomain = config.networking.customDomain;
     if (customDomain) {
         const domainOwner = findProjectByCustomDomain(customDomain, serviceName);
         if (domainOwner) {
@@ -70,12 +167,6 @@ async function createOrDeployService(req, res, next) {
 
     try {
         const existingOwned = getProjectByNameForUser(serviceName, userId);
-
-        config.environment = isStatic ? {} : { ...(config.environment || {}) };
-        config.deploy = {
-            ...(config.deploy || {}),
-            healthCheckPath: isStatic ? '/' : sanitizeHealthCheckPath(config.deploy?.healthCheckPath)
-        };
 
         if (validDraft) {
             const provisioned = await provisionDatabaseFromDraft(validDraft, serviceName);
@@ -117,7 +208,7 @@ async function createOrDeployService(req, res, next) {
                 host_port: allocatedPort,
                 url,
                 compute_plan: computePlan,
-                maintenance_mode: config.operations?.maintenanceMode ? 1 : 0,
+                maintenance_mode: config.operations.maintenanceMode ? 1 : 0,
                 container_id: null,
                 status: 'building',
                 config_json: JSON.stringify(config),
@@ -182,54 +273,38 @@ async function redeployService(req, res, next) {
             });
         }
 
-        let config = {};
+        let storedConfig = {};
         try {
-            config = JSON.parse(project.config_json || '{}');
+            storedConfig = JSON.parse(project.config_json || '{}');
         } catch (_) {
-            config = {};
+            storedConfig = {};
         }
 
         let envObj = {};
         try {
             envObj = JSON.parse(project.env_json || '{}');
         } catch (_) {}
-        if (Object.keys(envObj).length === 0 && config.environment && typeof config.environment === 'object') {
-            envObj = config.environment;
+        if (Object.keys(envObj).length === 0 && storedConfig.environment && typeof storedConfig.environment === 'object') {
+            envObj = storedConfig.environment;
         }
 
-        const computePlan = project.compute_plan || config.general?.computePlan || 'standard';
+        const computePlan = project.compute_plan || storedConfig.general?.computePlan || 'standard';
         const isStatic = computePlan === 'static';
 
-        config.general = {
-            ...(config.general || {}),
-            name: project.name,
-            computePlan
-        };
-
-        config.build = {
-            ...(config.build || {}),
-            repoUrl: project.repo_url || config.build?.repoUrl || '',
-            branch: project.branch || config.build?.branch || 'main'
-        };
-
-        config.deploy = {
-            ...(config.deploy || {}),
-            healthCheckPath: isStatic ? '/' : sanitizeHealthCheckPath(config.deploy?.healthCheckPath)
-        };
-
-        config.networking = {
-            ...(config.networking || {}),
-            internalPort: isStatic
+        // Reconstruct a clean allowlisted config, stripping any untrusted/legacy mounts or database fields
+        const config = buildSanitizedDeployConfig(storedConfig, {
+            userId: req.user.id,
+            serviceName: project.name,
+            computePlan,
+            isStatic,
+            repoUrlOverride: project.repo_url || storedConfig.build?.repoUrl || '',
+            branchOverride: project.branch || storedConfig.build?.branch || 'main',
+            internalPortOverride: isStatic
                 ? 80
-                : Number(config.networking?.internalPort || project.container_port || 3000)
-        };
-
-        config.operations = {
-            ...(config.operations || {}),
-            maintenanceMode: Boolean(project.maintenance_mode)
-        };
-
-        config.environment = envObj;
+                : Number(storedConfig.networking?.internalPort || project.container_port || 3000),
+            envOverride: envObj,
+            maintenanceModeOverride: Boolean(project.maintenance_mode)
+        });
 
         if (!isStatic) {
             const restoredDb = buildRestoredDatabaseConfig(project, req.user.id);
@@ -301,5 +376,6 @@ async function redeployService(req, res, next) {
 
 module.exports = {
     createOrDeployService,
-    redeployService
+    redeployService,
+    buildSanitizedDeployConfig
 };
