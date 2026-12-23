@@ -45,12 +45,24 @@ function resolveContainerOwnerIds() {
     };
 }
 
+function ensureModeIfNeeded(targetPath, expectedMode) {
+    const stat = fs.statSync(targetPath);
+    if ((stat.mode & 0o7777) !== expectedMode) {
+        fs.chmodSync(targetPath, expectedMode);
+    }
+}
+
+function ensureOwnerIfNeeded(targetPath, uid, gid) {
+    const stat = fs.statSync(targetPath);
+    if (stat.uid !== uid || stat.gid !== gid) {
+        fs.chownSync(targetPath, uid, gid);
+    }
+}
+
 function applySqliteOwnershipAndModes(hostDir, hostFilePath) {
     if (!hostDir || !fs.existsSync(hostDir)) {
         return;
     }
-
-    fs.chmodSync(hostDir, 0o750);
 
     const candidateFiles = [];
     if (hostFilePath) {
@@ -62,18 +74,16 @@ function applySqliteOwnershipAndModes(hostDir, hostFilePath) {
         );
     }
 
-    for (const filePath of candidateFiles) {
-        if (fs.existsSync(filePath)) {
-            fs.chmodSync(filePath, 0o660);
-        }
-    }
-
     const { uid, gid } = resolveContainerOwnerIds();
+    // When container UID (e.g. 1000) differs from HostShell service GID (e.g. 987),
+    // grant group rwx + setgid (02770) so both the container and HostShell backups/cleanup work seamlessly.
+    const dirMode = uid !== gid ? 0o2770 : 0o750;
+
     try {
-        fs.chownSync(hostDir, uid, gid);
+        ensureOwnerIfNeeded(hostDir, uid, gid);
         for (const filePath of candidateFiles) {
             if (fs.existsSync(filePath)) {
-                fs.chownSync(filePath, uid, gid);
+                ensureOwnerIfNeeded(filePath, uid, gid);
             }
         }
     } catch (err) {
@@ -82,6 +92,14 @@ function applySqliteOwnershipAndModes(hostDir, hostFilePath) {
             throw new Error(
                 `Unable to assign SQLite storage ownership (${uid}:${gid}) on "${hostDir}": ${err.message}. Run HostShell with CAP_CHOWN/root or match SQLITE_UID=${currentUid}.`
             );
+        }
+    }
+
+    // Apply modes after chown so setgid bit (02770) is preserved
+    ensureModeIfNeeded(hostDir, dirMode);
+    for (const filePath of candidateFiles) {
+        if (fs.existsSync(filePath)) {
+            ensureModeIfNeeded(filePath, 0o660);
         }
     }
 }

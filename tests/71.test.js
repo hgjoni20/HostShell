@@ -10,8 +10,8 @@ const { PassThrough } = require('stream');
 const builderPath = require.resolve('../src/services/docker/builder');
 const builder = require(builderPath);
 
-test('[SECURITY #71] Docker build resource limits, non-root Dockerfile & safe resolveNodeVersion', async (t) => {
-    await t.test('runDockerBuild passes --memory, --cpu-period and --cpu-quota args matching compute plan', async (sub) => {
+test('[SECURITY #71] Docker build CLI compatibility, isolated env, non-root Dockerfile & safe resolveNodeVersion', async (t) => {
+    await t.test('runDockerBuild omits legacy BuildKit-rejected resource flags and passes isolated CLI env', async (sub) => {
         const origSpawn = cp.spawn;
         const origCached = require.cache[builderPath];
         const prevMem = process.env.DOCKER_BUILD_MEMORY;
@@ -21,8 +21,8 @@ test('[SECURITY #71] Docker build resource limits, non-root Dockerfile & safe re
         delete process.env.DOCKER_BUILD_MEMORY;
         delete process.env.DOCKER_BUILD_CPUS;
 
-        cp.spawn = (cmd, args) => {
-            calls.push({ cmd, args: [...args] });
+        cp.spawn = (cmd, args, options) => {
+            calls.push({ cmd, args: [...args], options });
             const child = new EventEmitter();
             child.stdout = new PassThrough();
             child.stderr = new PassThrough();
@@ -51,20 +51,23 @@ test('[SECURITY #71] Docker build resource limits, non-root Dockerfile & safe re
         assert.equal(calls[0].cmd, 'docker');
         assert.deepEqual(calls[0].args, [
             'build',
-            '--memory', '256m',
-            '--cpu-period', '100000',
-            '--cpu-quota', '50000',
             '-t', 'minipaas/demo:latest',
             '/tmp/fake-build'
         ]);
         assert.deepEqual(calls[1].args, [
             'build',
-            '--memory', '1024m',
-            '--cpu-period', '100000',
-            '--cpu-quota', '200000',
             '-t', 'minipaas/pro:latest',
             '/tmp/fake-build'
         ]);
+
+        for (const call of calls) {
+            assert.equal(call.args.includes('--memory'), false, 'Legacy --memory flag must not be passed to docker build');
+            assert.equal(call.args.includes('--cpu-period'), false, 'Legacy --cpu-period flag must not be passed to docker build');
+            assert.equal(call.args.includes('--cpu-quota'), false, 'Legacy --cpu-quota flag must not be passed to docker build');
+            assert.ok(call.options && call.options.env, 'spawn must receive an explicit env object');
+            assert.ok(call.options.env.DOCKER_CONFIG, 'env.DOCKER_CONFIG must be set');
+            assert.ok(call.options.env.XDG_CONFIG_HOME, 'env.XDG_CONFIG_HOME must be set');
+        }
     });
 
     await t.test('generateDockerfile uses COPY --chown=node:node and switches to USER node before CMD', () => {

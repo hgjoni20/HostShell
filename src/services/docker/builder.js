@@ -1,4 +1,5 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
@@ -33,6 +34,43 @@ const RUNTIMES = {
         extraEnv: ''
     }
 };
+
+function isDirAccessible(dirPath, mode = fs.constants.R_OK | fs.constants.X_OK) {
+    if (!dirPath) return false;
+    try {
+        fs.accessSync(dirPath, mode);
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+function buildDockerCliEnv(baseEnv = process.env) {
+    const env = { ...baseEnv };
+    const defaultVarLib = '/var/lib/hostshell';
+    const fallbackHome = isDirAccessible(defaultVarLib, fs.constants.W_OK | fs.constants.X_OK)
+        ? defaultVarLib
+        : os.tmpdir();
+
+    const currentHome = String(env.HOME || '').trim();
+    if (!currentHome || currentHome === '/nonexistent' || !isDirAccessible(currentHome)) {
+        env.HOME = fallbackHome;
+    }
+
+    if (!env.DOCKER_CONFIG || !isDirAccessible(path.dirname(env.DOCKER_CONFIG))) {
+        env.DOCKER_CONFIG = path.join(env.HOME, '.docker');
+    }
+    if (!env.XDG_CONFIG_HOME || !isDirAccessible(path.dirname(env.XDG_CONFIG_HOME))) {
+        env.XDG_CONFIG_HOME = path.join(env.HOME, '.config');
+    }
+
+    try {
+        fs.mkdirSync(env.DOCKER_CONFIG, { recursive: true, mode: 0o700 });
+        fs.mkdirSync(env.XDG_CONFIG_HOME, { recursive: true, mode: 0o700 });
+    } catch (_) {}
+
+    return env;
+}
 
 function getBuildResourceLimits(computePlan) {
     const planKey = String(computePlan || 'standard').trim().toLowerCase();
@@ -277,7 +315,6 @@ function generateDockerfile(buildDir, config, onStep = () => {}) {
 
 function runDockerBuild(imageTag, buildDir, onRaw = () => {}, computePlan = 'standard', dockerfilePath = null) {
     return new Promise((resolve, reject) => {
-        const { memory, cpus } = getBuildResourceLimits(computePlan);
         const absBuildDir = path.resolve(buildDir);
         let contextDir = absBuildDir;
         const dockerfileArgs = [];
@@ -294,16 +331,15 @@ function runDockerBuild(imageTag, buildDir, onRaw = () => {}, computePlan = 'sta
             }
         }
 
+        // Modern Docker Engine (BuildKit / buildx) rejects legacy --memory / --cpu-quota build flags;
+        // container CPU/memory/PID limits are enforced on the deployed container HostConfig.
         const args = [
             'build',
-            '--memory', memory,
-            '--cpu-period', '100000',
-            '--cpu-quota', String(Math.max(10000, Math.round(Number(cpus) * 100000))),
             ...dockerfileArgs,
             '-t', imageTag,
             contextDir
         ];
-        const child = spawn('docker', args);
+        const child = spawn('docker', args, { env: buildDockerCliEnv() });
 
         const tailLines = [];
         let timedOut = false;
@@ -352,6 +388,7 @@ function runDockerBuild(imageTag, buildDir, onRaw = () => {}, computePlan = 'sta
 module.exports = {
     BUILD_PLAN_LIMITS,
     RUNTIMES,
+    buildDockerCliEnv,
     getBuildResourceLimits,
     detectRuntime,
     resolveNodeVersion,
