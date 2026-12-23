@@ -1,6 +1,6 @@
 {
   "name": "HostShell",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "HostShell backend engine PaaS",
   "main": "server.js",
   "license": "PolyForm-Noncommercial-1.0.0",
