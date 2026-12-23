@@ -13,6 +13,8 @@ const {
     insertSession,
     findActiveSession,
     deleteSessionByHash,
+    deleteSessionsByUserId,
+    updateUserPasswordAndRevokeSessions,
     purgeExpiredSessions
 } = require('./db/userRepo');
 const {
@@ -59,6 +61,8 @@ module.exports = {
     insertSession,
     findActiveSession,
     deleteSessionByHash,
+    deleteSessionsByUserId,
+    updateUserPasswordAndRevokeSessions,
     purgeExpiredSessions,
     purgeExpiredDbDrafts,
     createDbDraft,

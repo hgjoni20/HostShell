@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const { normalizeServiceName } = require('../caddyService');
 const {
     docker,
@@ -46,6 +48,47 @@ const DEFAULT_SECURITY_OPT = Object.freeze([
     'no-new-privileges:true'
 ]);
 
+const FORBIDDEN_HOST_PATHS = Object.freeze([
+    '/',
+    '/etc',
+    '/etc/hostshell',
+    '/proc',
+    '/sys',
+    '/dev',
+    '/boot',
+    '/root',
+    '/run',
+    '/var/run',
+    '/usr',
+    '/bin',
+    '/sbin',
+    '/lib',
+    '/lib64',
+    '/opt/hostshell',
+    '/var/lib/docker',
+    '/var/lib/hostshell/data',
+    '/var/lib/hostshell/backups',
+    '/var/lib/hostshell/services-backups'
+]);
+
+const FORBIDDEN_CONTAINER_PATHS = Object.freeze([
+    '/',
+    '/app',
+    '/etc',
+    '/proc',
+    '/sys',
+    '/dev',
+    '/boot',
+    '/root',
+    '/run',
+    '/var/run',
+    '/usr',
+    '/bin',
+    '/sbin',
+    '/lib',
+    '/lib64'
+]);
+
 function buildLogConfig() {
     return {
         Type: DEFAULT_LOG_CONFIG.Type,
@@ -53,34 +96,250 @@ function buildLogConfig() {
     };
 }
 
-function buildPersistentBinds(config = {}) {
+function isPathWithinRoot(targetPath, rootPath, { allowEqual = false } = {}) {
+    const rel = path.relative(rootPath, targetPath);
+    if (rel === '') {
+        return allowEqual;
+    }
+    return !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function resolveCanonicalHostPath(rawPath) {
+    if (typeof rawPath !== 'string') {
+        throw new Error('Refused container bind mount: host path must be a string.');
+    }
+    const trimmed = rawPath.trim();
+    if (!trimmed || trimmed.includes('\0') || trimmed.includes(':')) {
+        throw new Error('Refused container bind mount: host path contains forbidden characters.');
+    }
+    if (!path.isAbsolute(trimmed)) {
+        throw new Error('Refused container bind mount: host path must be absolute.');
+    }
+
+    const resolved = path.resolve(trimmed);
+    let current = resolved;
+    const trailingSegments = [];
+
+    while (true) {
+        let stat;
+        try {
+            stat = fs.lstatSync(current);
+        } catch (err) {
+            if (err && err.code === 'ENOENT') {
+                const parent = path.dirname(current);
+                if (parent === current) {
+                    return resolved;
+                }
+                trailingSegments.unshift(path.basename(current));
+                current = parent;
+                continue;
+            }
+            throw new Error(`Refused container bind mount: unable to inspect host path (${err.code || err.message}).`);
+        }
+
+        let canonicalBase;
+        if (stat.isSymbolicLink()) {
+            try {
+                canonicalBase = fs.realpathSync(current);
+            } catch (_) {
+                throw new Error('Refused container bind mount: dangling or unreadable symlink detected.');
+            }
+        } else {
+            canonicalBase = fs.realpathSync(current);
+        }
+
+        return trailingSegments.length > 0
+            ? path.join(canonicalBase, ...trailingSegments)
+            : canonicalBase;
+    }
+}
+
+function isSensitiveHostPath(canonicalPath) {
+    if (canonicalPath.toLowerCase().includes('docker.sock')) {
+        return true;
+    }
+
+    for (const rawForbidden of FORBIDDEN_HOST_PATHS) {
+        if (rawForbidden === '/') {
+            if (canonicalPath === '/') return true;
+            continue;
+        }
+        let canonicalForbidden = rawForbidden;
+        try {
+            canonicalForbidden = resolveCanonicalHostPath(rawForbidden);
+        } catch (_) {
+            canonicalForbidden = path.resolve(rawForbidden);
+        }
+        if (
+            isPathWithinRoot(canonicalPath, rawForbidden, { allowEqual: true }) ||
+            isPathWithinRoot(canonicalPath, canonicalForbidden, { allowEqual: true })
+        ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+function getAllowedMountRoots(customRoots = null) {
+    const candidates = Array.isArray(customRoots) && customRoots.length > 0
+        ? customRoots
+        : [
+            process.env.SQLITE_DATA_DIR,
+            process.env.PERSISTENT_STORAGE_DIR,
+            process.env.SERVICE_STORAGE_DIR,
+            process.env.STORAGE_DIR,
+            process.env.VOLUMES_DIR,
+            path.resolve(process.cwd(), 'data', 'service-dbs'),
+            path.resolve(process.cwd(), 'data', 'persistent-storage'),
+            path.resolve(process.cwd(), 'data', 'volumes'),
+            path.resolve(process.cwd(), 'data', 'storage'),
+            '/var/lib/hostshell/service-dbs',
+            '/var/lib/hostshell/persistent-storage',
+            '/var/lib/hostshell/volumes',
+            '/var/lib/hostshell/storage'
+        ];
+
+    const normalized = new Set();
+    for (const candidate of candidates) {
+        if (typeof candidate !== 'string' || !candidate.trim()) continue;
+        try {
+            const canonical = resolveCanonicalHostPath(candidate);
+            if (!isSensitiveHostPath(canonical)) {
+                normalized.add(canonical);
+            }
+        } catch (_) {
+            // Skip invalid/unreadable root candidates
+        }
+    }
+
+    return Array.from(normalized);
+}
+
+function validateHostMountPath(rawHostDir, options = {}) {
+    const { userId = null, allowedMountRoots = null } = options;
+
+    if (typeof rawHostDir !== 'string' || !rawHostDir.trim()) {
+        throw new Error('Refused container bind mount: missing host directory.');
+    }
+
+    const canonicalPath = resolveCanonicalHostPath(rawHostDir);
+
+    if (isSensitiveHostPath(canonicalPath)) {
+        throw new Error(`Refused unsafe container bind mount targeting sensitive host path: "${rawHostDir}".`);
+    }
+
+    const roots = getAllowedMountRoots(allowedMountRoots);
+    const matchedRoot = roots.find((root) => isPathWithinRoot(canonicalPath, root, { allowEqual: false }));
+    if (!matchedRoot) {
+        throw new Error(`Refused unsafe container bind mount outside approved storage directories: "${rawHostDir}".`);
+    }
+
+    // If target already exists on disk, ensure it is strictly a directory (never a socket/device/file)
+    try {
+        const targetStat = fs.statSync(canonicalPath);
+        if (!targetStat.isDirectory()) {
+            throw new Error(`Refused container bind mount: host path must be a directory ("${rawHostDir}").`);
+        }
+    } catch (err) {
+        if (err && err.code !== 'ENOENT') {
+            throw err;
+        }
+    }
+
+    // Enforce owner scoping when host path uses a user-prefixed directory under the storage root
+    if (userId !== undefined && userId !== null && String(userId).trim() !== '') {
+        const expectedOwnerId = String(userId).trim();
+        const rel = path.relative(matchedRoot, canonicalPath);
+        const firstSegment = rel.split(path.sep)[0] || '';
+        const ownerMatch = firstSegment.match(/^(?:user[-_]?|u[-_]?)?(\d+)$/i);
+        if (ownerMatch && ownerMatch[1] !== expectedOwnerId) {
+            throw new Error(
+                `Refused cross-tenant container bind mount: host path "${rawHostDir}" does not belong to user "${expectedOwnerId}".`
+            );
+        }
+    }
+
+    return canonicalPath;
+}
+
+function validateContainerMountPath(rawContainerDir, { requireUnderApp = false } = {}) {
+    if (typeof rawContainerDir !== 'string') {
+        throw new Error('Refused container bind mount: container path must be a string.');
+    }
+    const trimmed = rawContainerDir.trim();
+    if (!trimmed || trimmed.includes('\0') || trimmed.includes(':')) {
+        throw new Error('Refused container bind mount: container path contains forbidden characters.');
+    }
+    if (!trimmed.startsWith('/')) {
+        throw new Error('Refused container bind mount: container path must be absolute.');
+    }
+    if (trimmed.split('/').includes('..')) {
+        throw new Error('Refused container bind mount: path traversal in container path is not allowed.');
+    }
+
+    const normalized = path.posix.normalize(trimmed).replace(/\/+$/, '') || '/';
+
+    if (requireUnderApp) {
+        if (!normalized.startsWith('/app/') || normalized.length <= '/app/'.length) {
+            throw new Error(`Refused container bind mount: extra bind container path must reside under /app/ ("${rawContainerDir}").`);
+        }
+    }
+
+    for (const forbidden of FORBIDDEN_CONTAINER_PATHS) {
+        if (forbidden === '/' || forbidden === '/app') {
+            if (normalized === forbidden) {
+                throw new Error(`Refused container bind mount targeting protected container path: "${rawContainerDir}".`);
+            }
+            continue;
+        }
+        if (normalized === forbidden || normalized.startsWith(`${forbidden}/`)) {
+            throw new Error(`Refused container bind mount targeting protected container path: "${rawContainerDir}".`);
+        }
+    }
+
+    return normalized;
+}
+
+function buildPersistentBinds(config = {}, options = {}) {
     const { database, persistentStorage } = config;
     const bindsByContainerDir = new Map();
+    const mountOpts = {
+        userId: options.userId ?? config.userId ?? null,
+        allowedMountRoots: options.allowedMountRoots ?? null
+    };
 
-    if (database?.engine === 'sqlite' && database.mountHostDir && database.mountContainerDir) {
+    if (database?.engine === 'sqlite' && (database.mountHostDir || database.mountContainerDir)) {
+        const safeHostDir = validateHostMountPath(database.mountHostDir, mountOpts);
+        const safeContainerDir = validateContainerMountPath(database.mountContainerDir, { requireUnderApp: false });
         bindsByContainerDir.set(
-            database.mountContainerDir,
-            `${database.mountHostDir}:${database.mountContainerDir}:rw`
+            safeContainerDir,
+            `${safeHostDir}:${safeContainerDir}:rw`
         );
     }
 
     const baseMount = persistentStorage?.baseMount;
-    if (baseMount?.hostDir && baseMount?.containerDir && !bindsByContainerDir.has(baseMount.containerDir)) {
-        bindsByContainerDir.set(
-            baseMount.containerDir,
-            `${baseMount.hostDir}:${baseMount.containerDir}:rw`
-        );
+    if (baseMount && (baseMount.hostDir || baseMount.containerDir)) {
+        const safeHostDir = validateHostMountPath(baseMount.hostDir, mountOpts);
+        const safeContainerDir = validateContainerMountPath(baseMount.containerDir, { requireUnderApp: false });
+        if (!bindsByContainerDir.has(safeContainerDir)) {
+            bindsByContainerDir.set(
+                safeContainerDir,
+                `${safeHostDir}:${safeContainerDir}:rw`
+            );
+        }
     }
 
     for (const mount of persistentStorage?.extraBinds || []) {
         if (!mount?.hostDir || !mount?.containerDir) continue;
-        const containerDir = String(mount.containerDir).replace(/\/+$/, '');
-        // Never allow binding directly onto / or /app (would shadow source code)
-        if (!containerDir.startsWith('/app/') || containerDir.includes('..')) {
+        try {
+            const safeHostDir = validateHostMountPath(mount.hostDir, mountOpts);
+            const safeContainerDir = validateContainerMountPath(mount.containerDir, { requireUnderApp: true });
+            if (!bindsByContainerDir.has(safeContainerDir)) {
+                bindsByContainerDir.set(safeContainerDir, `${safeHostDir}:${safeContainerDir}:rw`);
+            }
+        } catch (_) {
             continue;
-        }
-        if (!bindsByContainerDir.has(containerDir)) {
-            bindsByContainerDir.set(containerDir, `${mount.hostDir}:${containerDir}:rw`);
         }
     }
 
@@ -109,7 +368,7 @@ function buildContainerHostConfig({ config = {}, hostPort, dockerNetwork = null 
         LogConfig: buildLogConfig()
     };
 
-    const persistentBinds = buildPersistentBinds(config);
+    const persistentBinds = buildPersistentBinds(config, { userId: config.userId ?? null });
     if (persistentBinds.length > 0) {
         hostConfig.Binds = [...persistentBinds];
     }
@@ -558,7 +817,12 @@ module.exports = {
     DEFAULT_LOG_CONFIG,
     DEFAULT_CAP_ADD,
     DEFAULT_SECURITY_OPT,
+    FORBIDDEN_HOST_PATHS,
+    FORBIDDEN_CONTAINER_PATHS,
     buildLogConfig,
+    getAllowedMountRoots,
+    validateHostMountPath,
+    validateContainerMountPath,
     buildPersistentBinds,
     buildContainerHostConfig,
     captureContainerSnapshot,

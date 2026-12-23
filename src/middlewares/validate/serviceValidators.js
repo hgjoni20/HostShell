@@ -12,8 +12,62 @@ const {
     validateCustomDomain
 } = require('./networkValidators');
 
+const FORBIDDEN_MOUNT_KEYS = new Set([
+    'mounts',
+    'mount',
+    'volumes',
+    'volume',
+    'binds',
+    'bind',
+    'persistentstorage',
+    'hostconfig',
+    'extrabinds',
+    'basemount',
+    'mounthostdir',
+    'mountcontainerdir',
+    'hostdir',
+    'hostpath',
+    'containerdir',
+    'containerfilepath',
+    'docker',
+    'dockersock'
+]);
+
+function isPlainObject(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function findForbiddenMountField(value, prefix = '', depth = 0) {
+    if (depth > 8 || value === null || value === undefined || typeof value !== 'object') {
+        return null;
+    }
+
+    if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) {
+            const found = findForbiddenMountField(value[i], `${prefix}[${i}]`, depth + 1);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    for (const [key, nested] of Object.entries(value)) {
+        const currentPath = prefix ? `${prefix}.${key}` : key;
+        if (FORBIDDEN_MOUNT_KEYS.has(key.toLowerCase())) {
+            return currentPath;
+        }
+        // Do not inspect user app environment variable keys (e.g., VOLUME=50 is valid)
+        if (prefix === '' && key === 'environment') {
+            continue;
+        }
+        const found = findForbiddenMountField(nested, currentPath, depth + 1);
+        if (found) return found;
+    }
+
+    return null;
+}
+
 function validateEnvironmentObject(environment) {
-    if (typeof environment !== 'object' || environment === null || Array.isArray(environment)) {
+    if (!isPlainObject(environment)) {
         return 'Environment variables must be a key-value object.';
     }
     const entries = Object.entries(environment);
@@ -56,13 +110,43 @@ function validateServiceNameParam(req, res, next) {
 }
 
 function validateServicePayload(req, res, next) {
-    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    if (!isPlainObject(req.body)) {
         return res.status(400).json({ success: false, error: 'Request payload must be a JSON object.' });
+    }
+
+    const forbiddenField = findForbiddenMountField(req.body);
+    if (forbiddenField) {
+        return res.status(400).json({
+            success: false,
+            error: `Client-supplied mount or storage configuration ("${forbiddenField}") is not allowed.`
+        });
+    }
+
+    // Reject client-supplied database mount/engine config; allow legacy { database: { draftId } } only
+    let legacyDatabaseDraftId = null;
+    if (req.body.database !== undefined && req.body.database !== null) {
+        if (!isPlainObject(req.body.database)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Client-supplied database configuration is not allowed.'
+            });
+        }
+        const dbKeys = Object.keys(req.body.database);
+        const disallowedKeys = dbKeys.filter((k) => k !== 'draftId');
+        if (disallowedKeys.length > 0) {
+            return res.status(400).json({
+                success: false,
+                error: 'Client-supplied database mount or engine configuration is not allowed.'
+            });
+        }
+        if (req.body.database.draftId !== undefined && req.body.database.draftId !== null) {
+            legacyDatabaseDraftId = req.body.database.draftId;
+        }
     }
 
     const { general, build, deploy, networking, environment, operations, databaseDraftId, projectDraftId } = req.body;
 
-    if (!general || !build || !deploy || !networking) {
+    if (!isPlainObject(general) || !isPlainObject(build) || !isPlainObject(deploy) || !isPlainObject(networking)) {
         return res.status(400).json({ success: false, error: 'Incomplete service configuration payload.' });
     }
 
@@ -80,28 +164,31 @@ function validateServicePayload(req, res, next) {
             error: 'Invalid compute plan. Allowed values: micro, standard, pro, static.'
         });
     }
-    general.computePlan = computePlan;
     const isStatic = computePlan === 'static';
 
-    if (databaseDraftId !== undefined && databaseDraftId !== null && String(databaseDraftId).trim() !== '') {
+    const rawDbDraftId = databaseDraftId !== undefined && databaseDraftId !== null && String(databaseDraftId).trim() !== ''
+        ? databaseDraftId
+        : legacyDatabaseDraftId;
+
+    let normalizedDatabaseDraftId = null;
+    if (rawDbDraftId !== undefined && rawDbDraftId !== null && String(rawDbDraftId).trim() !== '') {
         if (isStatic) {
             return res.status(400).json({
                 success: false,
                 error: 'Static websites cannot provision a backend database.'
             });
         }
-        const trimmedDraftId = String(databaseDraftId).trim();
+        const trimmedDraftId = String(rawDbDraftId).trim();
         if (!DB_DRAFT_ID_REGEX.test(trimmedDraftId)) {
             return res.status(400).json({
                 success: false,
                 error: 'Invalid database draft identifier.'
             });
         }
-        req.body.databaseDraftId = trimmedDraftId;
-    } else {
-        req.body.databaseDraftId = null;
+        normalizedDatabaseDraftId = trimmedDraftId;
     }
 
+    let normalizedProjectDraftId = null;
     if (projectDraftId !== undefined && projectDraftId !== null && String(projectDraftId).trim() !== '') {
         const trimmedProjectDraftId = String(projectDraftId).trim();
         if (!PROJECT_DRAFT_ID_REGEX.test(trimmedProjectDraftId)) {
@@ -110,9 +197,7 @@ function validateServicePayload(req, res, next) {
                 error: 'Invalid project draft identifier.'
             });
         }
-        req.body.projectDraftId = trimmedProjectDraftId;
-    } else {
-        req.body.projectDraftId = null;
+        normalizedProjectDraftId = trimmedProjectDraftId;
     }
 
     const repoError = validateRepoUrl(build.repoUrl);
@@ -120,34 +205,32 @@ function validateServicePayload(req, res, next) {
         return res.status(400).json({ success: false, error: repoError });
     }
 
+    let normalizedBranch = 'main';
     if (build.branch !== undefined && build.branch !== '') {
         const branch = String(build.branch).trim();
         if (!isValidBranchName(branch)) {
             return res.status(400).json({ success: false, error: 'Invalid Git branch name.' });
         }
-        build.branch = branch;
+        normalizedBranch = branch;
     }
 
+    let normalizedRootDirectory = '';
     if (build.rootDirectory !== undefined && build.rootDirectory !== '') {
         const rootDirError = validateSafeRelativePath(build.rootDirectory, 'Root directory');
         if (rootDirError) {
             return res.status(400).json({ success: false, error: rootDirError });
         }
-        build.rootDirectory = String(build.rootDirectory).trim();
+        normalizedRootDirectory = String(build.rootDirectory).trim();
     }
 
+    let normalizedPublishDirectory = isStatic ? '.' : '';
     const rawPublishDir = build.publishDirectory ?? deploy.publishDirectory;
     if (rawPublishDir !== undefined && String(rawPublishDir).trim() !== '') {
         const publishError = validateSafeRelativePath(rawPublishDir, 'Publish directory');
         if (publishError) {
             return res.status(400).json({ success: false, error: publishError });
         }
-        const normalizedPublish = String(rawPublishDir).trim();
-        build.publishDirectory = normalizedPublish;
-        deploy.publishDirectory = normalizedPublish;
-    } else if (isStatic) {
-        build.publishDirectory = '.';
-        deploy.publishDirectory = '.';
+        normalizedPublishDirectory = String(rawPublishDir).trim();
     }
 
     const commandFields = [
@@ -172,35 +255,26 @@ function validateServicePayload(req, res, next) {
         }
     }
 
-    deploy.startCommand =
+    const normalizedBuildCommand =
+        build.buildCommand !== undefined && build.buildCommand !== null
+            ? String(build.buildCommand).trim()
+            : '';
+    const normalizedPreDeployCommand =
+        deploy.preDeployCommand !== undefined && deploy.preDeployCommand !== null
+            ? String(deploy.preDeployCommand).trim()
+            : '';
+    const normalizedStartCommand =
         deploy.startCommand !== undefined && deploy.startCommand !== null
             ? String(deploy.startCommand).trim()
             : '';
 
-    for (const [label, value, required] of commandFields) {
-        if (value === undefined || value === null || String(value).trim() === '') {
-            if (required) {
-                return res.status(400).json({ success: false, error: `${label} is required.` });
-            }
-            continue;
-        }
-        const str = String(value).trim();
-        if (str.length > 500 || CONTROL_CHARS_REGEX.test(str)) {
-            return res.status(400).json({
-                success: false,
-                error: `${label} must be a single-line command up to 500 characters.`
-            });
-        }
-    }
-
-    if (isStatic) {
-        deploy.healthCheckPath = '/';
-    } else {
+    let normalizedHealthCheckPath = '/';
+    if (!isStatic) {
         const hc = validateHealthCheckPath(deploy.healthCheckPath);
         if (hc.error) {
             return res.status(400).json({ success: false, error: hc.error });
         }
-        deploy.healthCheckPath = hc.path;
+        normalizedHealthCheckPath = hc.path;
     }
 
     const rawPort = networking.internalPort;
@@ -211,35 +285,88 @@ function validateServicePayload(req, res, next) {
             error: 'Internal port must be an integer between 80 and 65535.'
         });
     }
-    networking.internalPort = port;
 
+    let normalizedCustomDomain = '';
     if (networking.customDomain !== undefined && String(networking.customDomain).trim() !== '') {
         const { domain, error } = validateCustomDomain(networking.customDomain);
         if (error) {
             return res.status(400).json({ success: false, error });
         }
-        networking.customDomain = domain;
-    } else {
-        networking.customDomain = '';
+        normalizedCustomDomain = domain;
     }
 
+    let normalizedEnvironment;
     if (environment !== undefined) {
         const envErr = validateEnvironmentObject(environment);
         if (envErr) {
             return res.status(400).json({ success: false, error: envErr });
         }
+        normalizedEnvironment = { ...environment };
     }
 
-    if (operations !== undefined && (typeof operations !== 'object' || operations === null || Array.isArray(operations))) {
-        return res.status(400).json({ success: false, error: 'Invalid operations configuration.' });
+    let normalizedOperations;
+    if (operations !== undefined) {
+        if (!isPlainObject(operations)) {
+            return res.status(400).json({ success: false, error: 'Invalid operations configuration.' });
+        }
+        normalizedOperations = {
+            maintenanceMode: Boolean(operations.maintenanceMode)
+        };
     }
+
+    // Reconstruct req.body strictly from allowlisted fields (strips untrusted mount/database/userId keys)
+    req.body = {
+        general: {
+            name: general.name,
+            computePlan,
+            ...(typeof general.runtime === 'string' && general.runtime.trim()
+                ? { runtime: general.runtime.trim() }
+                : {})
+        },
+        build: {
+            repoUrl: String(build.repoUrl).trim(),
+            branch: normalizedBranch,
+            rootDirectory: normalizedRootDirectory,
+            publishDirectory: normalizedPublishDirectory,
+            buildCommand: normalizedBuildCommand
+        },
+        deploy: {
+            preDeployCommand: normalizedPreDeployCommand,
+            startCommand: normalizedStartCommand,
+            publishDirectory: normalizedPublishDirectory,
+            healthCheckPath: normalizedHealthCheckPath
+        },
+        networking: {
+            internalPort: port,
+            customDomain: normalizedCustomDomain
+        },
+        ...(normalizedEnvironment !== undefined ? { environment: normalizedEnvironment } : {}),
+        ...(normalizedOperations !== undefined ? { operations: normalizedOperations } : {}),
+        databaseDraftId: normalizedDatabaseDraftId,
+        projectDraftId: normalizedProjectDraftId
+    };
 
     next();
 }
 
 function validateServicePatchPayload(req, res, next) {
-    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    if (!isPlainObject(req.body)) {
         return res.status(400).json({ success: false, error: 'Request payload must be a JSON object.' });
+    }
+
+    const forbiddenField = findForbiddenMountField(req.body);
+    if (forbiddenField) {
+        return res.status(400).json({
+            success: false,
+            error: `Client-supplied mount or storage configuration ("${forbiddenField}") is not allowed.`
+        });
+    }
+
+    if (req.body.database !== undefined) {
+        return res.status(400).json({
+            success: false,
+            error: 'Client-supplied database configuration cannot be updated directly.'
+        });
     }
 
     const { build, deploy, networking, environment } = req.body;
@@ -256,17 +383,20 @@ function validateServicePatchPayload(req, res, next) {
         });
     }
 
+    const sanitizedPatch = {};
+
     if (build !== undefined) {
-        if (typeof build !== 'object' || build === null || Array.isArray(build)) {
+        if (!isPlainObject(build)) {
             return res.status(400).json({ success: false, error: 'Invalid build configuration.' });
         }
+        const sanitizedBuild = {};
 
         if (build.repoUrl !== undefined) {
             const repoError = validateRepoUrl(build.repoUrl);
             if (repoError) {
                 return res.status(400).json({ success: false, error: repoError });
             }
-            build.repoUrl = build.repoUrl.trim();
+            sanitizedBuild.repoUrl = build.repoUrl.trim();
         }
 
         if (build.branch !== undefined) {
@@ -274,7 +404,7 @@ function validateServicePatchPayload(req, res, next) {
             if (!isValidBranchName(branch)) {
                 return res.status(400).json({ success: false, error: 'Invalid Git branch name.' });
             }
-            build.branch = branch;
+            sanitizedBuild.branch = branch;
         }
 
         if (build.rootDirectory !== undefined) {
@@ -285,7 +415,7 @@ function validateServicePatchPayload(req, res, next) {
                     return res.status(400).json({ success: false, error: rootDirError });
                 }
             }
-            build.rootDirectory = rootDir;
+            sanitizedBuild.rootDirectory = rootDir;
         }
 
         if (build.publishDirectory !== undefined) {
@@ -296,7 +426,7 @@ function validateServicePatchPayload(req, res, next) {
                     return res.status(400).json({ success: false, error: publishError });
                 }
             }
-            build.publishDirectory = publishDir || '.';
+            sanitizedBuild.publishDirectory = publishDir || '.';
         }
 
         if (build.buildCommand !== undefined) {
@@ -307,14 +437,17 @@ function validateServicePatchPayload(req, res, next) {
                     error: 'build.buildCommand must be a single-line command up to 500 characters.'
                 });
             }
-            build.buildCommand = cmd;
+            sanitizedBuild.buildCommand = cmd;
         }
+
+        sanitizedPatch.build = sanitizedBuild;
     }
 
     if (deploy !== undefined) {
-        if (typeof deploy !== 'object' || deploy === null || Array.isArray(deploy)) {
+        if (!isPlainObject(deploy)) {
             return res.status(400).json({ success: false, error: 'Invalid deploy configuration.' });
         }
+        const sanitizedDeploy = {};
 
         for (const field of ['preDeployCommand', 'startCommand']) {
             if (deploy[field] !== undefined) {
@@ -325,7 +458,7 @@ function validateServicePatchPayload(req, res, next) {
                         error: `deploy.${field} must be a single-line command up to 500 characters.`
                     });
                 }
-                deploy[field] = cmd;
+                sanitizedDeploy[field] = cmd;
             }
         }
 
@@ -334,14 +467,17 @@ function validateServicePatchPayload(req, res, next) {
             if (hc.error) {
                 return res.status(400).json({ success: false, error: hc.error });
             }
-            deploy.healthCheckPath = hc.path;
+            sanitizedDeploy.healthCheckPath = hc.path;
         }
+
+        sanitizedPatch.deploy = sanitizedDeploy;
     }
 
     if (networking !== undefined) {
-        if (typeof networking !== 'object' || networking === null || Array.isArray(networking)) {
+        if (!isPlainObject(networking)) {
             return res.status(400).json({ success: false, error: 'Invalid networking configuration.' });
         }
+        const sanitizedNetworking = {};
 
         if (networking.internalPort !== undefined && networking.internalPort !== '') {
             const port = Number(networking.internalPort);
@@ -351,7 +487,7 @@ function validateServicePatchPayload(req, res, next) {
                     error: 'Internal port must be an integer between 80 and 65535.'
                 });
             }
-            networking.internalPort = port;
+            sanitizedNetworking.internalPort = port;
         }
 
         if (networking.customDomain !== undefined) {
@@ -359,8 +495,10 @@ function validateServicePatchPayload(req, res, next) {
             if (error) {
                 return res.status(400).json({ success: false, error });
             }
-            networking.customDomain = domain;
+            sanitizedNetworking.customDomain = domain;
         }
+
+        sanitizedPatch.networking = sanitizedNetworking;
     }
 
     if (environment !== undefined) {
@@ -368,13 +506,16 @@ function validateServicePatchPayload(req, res, next) {
         if (envErr) {
             return res.status(400).json({ success: false, error: envErr });
         }
+        sanitizedPatch.environment = { ...environment };
     }
 
+    req.body = sanitizedPatch;
     next();
 }
 
 module.exports = {
     validateServicePayload,
     validateServicePatchPayload,
-    validateServiceNameParam
+    validateServiceNameParam,
+    findForbiddenMountField
 };

@@ -6,6 +6,11 @@ const deployRoutes = require('./src/routes/deployRoutes');
 const { proxyToService } = require('./src/controllers/deployController');
 const { errorHandler } = require('./src/middlewares/errorHandler');
 const { resolveTrustProxy } = require('./src/middlewares/rateLimit');
+const {
+    normalizeOrigin,
+    getConfiguredAllowedOrigins,
+    requireSameOriginForMutations
+} = require('./src/middlewares/csrfOriginMiddleware');
 const { startContainerMonitor } = require('./src/services/healthService');
 const { startBackupScheduler } = require('./src/services/backupService');
 const {
@@ -92,16 +97,13 @@ app.use((req, res, next) => {
     next();
 });
 
-const allowedOrigins = (process.env.ALLOWED_ORIGIN || process.env.CORS_ORIGIN || '')
-    .split(',')
-    .map((o) => o.trim())
-    .filter(Boolean);
-
 app.use(cors({
     credentials: true,
     origin(origin, callback) {
         if (!origin) return callback(null, true);
-        if (allowedOrigins.length > 0 && allowedOrigins.includes(origin)) {
+        const allowedOrigins = getConfiguredAllowedOrigins(process.env);
+        const normalized = normalizeOrigin(origin);
+        if (normalized && allowedOrigins.size > 0 && allowedOrigins.has(normalized)) {
             return callback(null, true);
         }
         return callback(null, false);
@@ -110,6 +112,7 @@ app.use(cors({
 
 app.use(express.json({ limit: '512kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+app.use('/api', requireSameOriginForMutations);
 app.use('/api/auth', authRoutes);
 app.use('/api', deployRoutes);
 
