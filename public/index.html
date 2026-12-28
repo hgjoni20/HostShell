@@ -18,9 +18,23 @@
                 <h1 id="headerTitle">Deployment Workspace</h1>
             </div>
             <div class="header-meta">
-                <div id="userAccountBar" class="user-account-bar hidden" style="position:relative;">
+                <div class="engine-indicator-wrap">
+                    <button type="button"
+                    id="engineStatusPill"
+                    class="status-pill status-dot-btn hidden"
+                    aria-label="Engine status"
+                    aria-expanded="false"
+                    title="Checking Engine...">
+                    <span class="dot" aria-hidden="true"></span>
+                    </button>
+                    <div id="engineStatusPopover" class="engine-popover hidden" role="status">
+                        <span id="engineStatusText">Checking Engine...</span>
+                    </div>
+                </div>
+
+                <div id="userAccountBar" class="user-account-bar hidden">
                     <button type="button" id="openUserSettingsBtn" class="user-email-btn" title="Account Menu" aria-expanded="false" aria-haspopup="menu">
-                        <span id="userEmailLabel" class="user-email-badge"></span>
+                    <span id="userEmailLabel" class="user-email-badge"></span>
                     </button>
                     <div id="userAccountDropdown" class="account-dropdown hidden" role="menu">
                         <button type="button" id="dropdownSettingsBtn" class="dropdown-item" role="menuitem">Settings</button>
@@ -28,10 +42,6 @@
                         <button type="button" id="dropdownSignOutBtn" class="dropdown-item dropdown-item-danger" role="menuitem">Sign Out</button>
                     </div>
                 </div>
-                <span class="status-pill hidden" id="engineStatusPill">
-                    <span class="dot"></span>
-                    <span id="engineStatusText">Checking Engine...</span>
-                </span>
             </div>
         </div>
     </header>
