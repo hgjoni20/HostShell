@@ -44,21 +44,48 @@ document.addEventListener('DOMContentLoaded', () => {
     const dropdownNewProjectBtn = document.getElementById('dropdownNewProjectBtn');
     const dropdownSignOutBtn = document.getElementById('dropdownSignOutBtn');
 
+    const engineStatusBtn = document.getElementById('engineStatusPill');
+    const engineStatusPopover = document.getElementById('engineStatusPopover');
+
     function closeAccountDropdown() {
         userAccountDropdown?.classList.add('hidden');
         openUserSettingsBtn?.setAttribute('aria-expanded', 'false');
+    }
+
+    function closeEnginePopover() {
+        engineStatusPopover?.classList.add('hidden');
+        engineStatusBtn?.setAttribute('aria-expanded', 'false');
+    }
+
+    function closeHeaderMenus() {
+        closeAccountDropdown();
+        closeEnginePopover();
     }
 
     function toggleAccountDropdown(e) {
         e.stopPropagation();
         if (!userAccountDropdown || !openUserSettingsBtn) return;
         const willOpen = userAccountDropdown.classList.contains('hidden');
-        userAccountDropdown.classList.toggle('hidden', !willOpen);
-        openUserSettingsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        closeHeaderMenus();
+        if (willOpen) {
+            userAccountDropdown.classList.remove('hidden');
+            openUserSettingsBtn.setAttribute('aria-expanded', 'true');
+        }
+    }
+
+    function toggleEnginePopover(e) {
+        e.stopPropagation();
+        if (!engineStatusPopover || !engineStatusBtn) return;
+        const willOpen = engineStatusPopover.classList.contains('hidden');
+        closeHeaderMenus();
+        if (willOpen) {
+            engineStatusPopover.classList.remove('hidden');
+            engineStatusBtn.setAttribute('aria-expanded', 'true');
+        }
     }
 
     function navigateTo(viewName, titleText) {
-        closeAccountDropdown();
+        closeHeaderMenus();
         state.activeView = viewName;
         Object.entries(views).forEach(([key, el]) => {
             if (el) el.classList.toggle('hidden', key !== viewName);
@@ -69,7 +96,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function goToNewProject() {
-        closeAccountDropdown();
+        closeHeaderMenus();
         hideFeedback();
         navigateTo('newProject', 'New Project');
         openNewProjectWizard();
@@ -100,7 +127,8 @@ document.addEventListener('DOMContentLoaded', () => {
     initUserSettingsModule({
         navigateTo,
         onSignOut: performLogout,
-        onOpenProject: openProjectDetail
+        onOpenProject: openProjectDetail,
+        onCloseHeaderMenus: closeHeaderMenus
     });
 
     initAuthModule({
@@ -118,7 +146,7 @@ document.addEventListener('DOMContentLoaded', () => {
             await fetchProjects();
         },
         onLeaveWorkspace: () => {
-            closeAccountDropdown();
+            closeHeaderMenus();
             hostshellVersionBadge?.classList.add('hidden');
             clearProjectsGrid();
             clearAllLogTerminals();
@@ -148,32 +176,46 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     openUserSettingsBtn?.addEventListener('click', toggleAccountDropdown);
+    engineStatusBtn?.addEventListener('click', toggleEnginePopover);
+
+    engineStatusBtn?.addEventListener('focus', () => {
+        if (!engineStatusBtn.matches(':focus-visible')) return;
+        closeAccountDropdown();
+        engineStatusPopover?.classList.remove('hidden');
+        engineStatusBtn.setAttribute('aria-expanded', 'true');
+    });
+
+    engineStatusBtn?.addEventListener('blur', () => {
+        closeEnginePopover();
+    });
 
     dropdownSettingsBtn?.addEventListener('click', () => {
-        closeAccountDropdown();
+        closeHeaderMenus();
         openUserSettings('profile');
     });
 
     dropdownNewProjectBtn?.addEventListener('click', goToNewProject);
 
     dropdownSignOutBtn?.addEventListener('click', async () => {
-        closeAccountDropdown();
+        closeHeaderMenus();
         await performLogout();
     });
 
-    document.addEventListener('click', (e) => {
-        if (!userAccountDropdown || userAccountDropdown.classList.contains('hidden')) return;
-        if (e.target.closest('#userAccountBar')) return;
-        closeAccountDropdown();
+    document.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('#userAccountBar') || e.target.closest('.engine-indicator-wrap')) {
+            return;
+        }
+        closeHeaderMenus();
     });
 
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
-            closeAccountDropdown();
+            closeHeaderMenus();
         }
     });
 
     document.getElementById('dashUserSettingsBtn')?.addEventListener('click', () => {
+        closeHeaderMenus();
         openUserSettings('profile');
     });
 

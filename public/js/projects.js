@@ -17,6 +17,19 @@ let onOpenProject = () => {};
 let onDetailProjectUpdated = () => {};
 let onProjectsLoaded = () => {};
 
+function updateEngineIndicator(isOnline, label) {
+    if (engineStatusPill) {
+        engineStatusPill.classList.remove('hidden');
+        engineStatusPill.classList.toggle('is-online', isOnline);
+        engineStatusPill.classList.toggle('error', !isOnline);
+        engineStatusPill.setAttribute('aria-label', label);
+        engineStatusPill.setAttribute('title', label);
+    }
+    if (engineStatusText) {
+        engineStatusText.textContent = label;
+    }
+}
+
 export async function fetchSystemStatus() {
     try {
         const res = await fetch('/api/system/status', {
@@ -29,15 +42,12 @@ export async function fetchSystemStatus() {
             state.baseDomain = data.baseDomain.trim();
         }
         if (res.ok && data.docker?.ok) {
-            engineStatusPill.classList.remove('error');
-            engineStatusText.textContent = 'Engine Online';
+            updateEngineIndicator(true, 'Engine Online');
         } else {
-            engineStatusPill.classList.add('error');
-            engineStatusText.textContent = 'Engine Offline';
+            updateEngineIndicator(false, 'Engine Failed');
         }
     } catch (_) {
-        engineStatusPill.classList.add('error');
-        engineStatusText.textContent = 'API Unreachable';
+        updateEngineIndicator(false, 'Engine Failed');
     }
 }
 

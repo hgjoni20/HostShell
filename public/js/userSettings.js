@@ -64,12 +64,14 @@ let hsReleaseNotesLink;
 let hsReleaseNotesPreview;
 let hsVersionFeedback;
 
+let deleteAccountKeydownBound = false;
 let usernameCheckTimer = null;
 let usernameCheckSeq = 0;
 
 let navigateTo = () => {};
 let onSignOut = async () => {};
 let onOpenProject = () => {};
+let onCloseHeaderMenus = () => {};
 
 function loadPrefs() {
     try {
@@ -508,6 +510,7 @@ function closeDeleteAccountModal() {
 }
 
 export function openUserSettings(tab = 'profile') {
+    onCloseHeaderMenus();
     syncUserSettingsInfo();
     loadHostShellVersion(false);
     setUserTab(tab);
@@ -584,6 +587,7 @@ export function initUserSettingsModule(callbacks = {}) {
     navigateTo = callbacks.navigateTo || (() => {});
     onSignOut = callbacks.onSignOut || (async () => {});
     onOpenProject = callbacks.onOpenProject || (() => {});
+    onCloseHeaderMenus = callbacks.onCloseHeaderMenus || (() => {});
 
     applySavedPreferences();
 
@@ -657,6 +661,21 @@ export function initUserSettingsModule(callbacks = {}) {
 
     deleteAccountBtn?.addEventListener('click', openDeleteAccountModal);
     cancelDeleteAccountBtn?.addEventListener('click', closeDeleteAccountModal);
+
+    deleteAccountModal?.addEventListener('click', (e) => {
+        if (e.target === deleteAccountModal) {
+            closeDeleteAccountModal();
+        }
+    });
+
+    if (!deleteAccountKeydownBound) {
+        deleteAccountKeydownBound = true;
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && deleteAccountModal && !deleteAccountModal.classList.contains('hidden')) {
+                closeDeleteAccountModal();
+            }
+        });
+    }
 
     deleteAccountPasswordInput?.addEventListener('input', () => {
         if (errDeleteAccountPassword) errDeleteAccountPassword.textContent = '';
