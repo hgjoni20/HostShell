@@ -326,6 +326,95 @@
     font-weight: 500;
 }
 
+/* Database URI preview & row truncation (PG / MySQL safe on mobile) */
+#dbPreviewBox {
+    min-width: 0;
+    max-width: 100%;
+}
+
+#dbPreviewBox > div:first-child,
+.db-uri-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    width: 100%;
+}
+
+#dbConnectionUrlPreview,
+.db-uri-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+
+.db-uri-text {
+    padding: 0.35rem 0.55rem;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    color: var(--text-primary);
+}
+
+/* HostShell Version & Updates (#171) */
+.version-header-badge {
+    margin-left: 0.4rem;
+}
+
+.version-control-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    min-width: 0;
+}
+
+.version-status-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.version-update-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    margin-top: 0.25rem;
+    min-width: 0;
+}
+
+.version-update-box.hidden {
+    display: none;
+}
+
+.version-cli-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.version-cli-input {
+    flex: 1 1 160px;
+    min-width: 0;
+    max-width: 260px;
+    font-family: var(--font-mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.version-release-notes {
+    max-height: 160px;
+    overflow: auto;
+    white-space: pre-wrap;
+}
+
 @media (max-width: 900px) {
     .overview-stats-grid {
         grid-template-columns: repeat(2, 1fr);
@@ -393,51 +482,8 @@
     .modal-backdrop {
         padding: 1rem;
     }
-}
 
-/* HostShell Version & Updates (#171) */
-.version-header-badge {
-    margin-left: 0.4rem;
-}
-
-.version-control-stack {
-    display: flex;
-    flex-direction: column;
-    gap: 0.55rem;
-}
-
-.version-status-row {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-}
-
-.version-update-box {
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-    margin-top: 0.25rem;
-}
-
-.version-update-box.hidden {
-    display: none;
-}
-
-.version-cli-row {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-}
-
-.version-cli-input {
-    max-width: 260px;
-    font-family: monospace;
-}
-
-.version-release-notes {
-    max-height: 160px;
-    overflow: auto;
-    white-space: pre-wrap;
+    .version-cli-input {
+        max-width: 100%;
+    }
 }

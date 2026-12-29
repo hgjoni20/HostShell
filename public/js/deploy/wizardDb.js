@@ -1,4 +1,4 @@
-import { sanitizeSlugPreview } from '../utils.js';
+import { sanitizeSlugPreview, copyToClipboard, showCopyButtonFeedback } from '../utils.js';
 import { parseJsonSafe, handleUnauthorized } from '../api.js';
 import {
     dom,
@@ -13,6 +13,42 @@ function setDbPreviewVisible(visible) {
     if (!dom.dbPreviewBox) return;
     dom.dbPreviewBox.classList.toggle('hidden', !visible);
     dom.dbPreviewBox.style.display = visible ? 'flex' : 'none';
+}
+
+function resetCopyDbButtonState(disabled = true) {
+    if (!dom.copyDbUrlBtn) return;
+    if (dom.copyDbUrlBtn._copyResetTimer) {
+        clearTimeout(dom.copyDbUrlBtn._copyResetTimer);
+        dom.copyDbUrlBtn._copyResetTimer = null;
+    }
+    dom.copyDbUrlBtn.disabled = disabled;
+    dom.copyDbUrlBtn.textContent = dom.copyDbUrlBtn.dataset.defaultLabel || 'Copy';
+    dom.copyDbUrlBtn.classList.remove('is-copied', 'is-copy-error');
+    if (disabled) {
+        delete dom.copyDbUrlBtn.dataset.copyValue;
+    }
+}
+
+function setConnectionUrlPreview(connectionUrl = '', placeholderText = '') {
+    const fullUri = String(connectionUrl || '').trim();
+    if (dom.dbConnectionUrlPreview) {
+        dom.dbConnectionUrlPreview.value = fullUri || placeholderText;
+        if (fullUri) {
+            dom.dbConnectionUrlPreview.title = fullUri;
+            dom.dbConnectionUrlPreview.dataset.copyValue = fullUri;
+        } else {
+            dom.dbConnectionUrlPreview.removeAttribute('title');
+            delete dom.dbConnectionUrlPreview.dataset.copyValue;
+        }
+    }
+    if (dom.copyDbUrlBtn) {
+        if (fullUri) {
+            dom.copyDbUrlBtn.dataset.copyValue = fullUri;
+            resetCopyDbButtonState(false);
+        } else {
+            resetCopyDbButtonState(true);
+        }
+    }
 }
 
 function updateDbPreviewHint(draft) {
@@ -54,12 +90,8 @@ export function resetDbDraftUI(setSelectToNone = true) {
         dom.dbEngineSelect.value = 'none';
         dom.dbEngineSelect.classList.remove('input-invalid');
     }
-    if (dom.dbConnectionUrlPreview) dom.dbConnectionUrlPreview.value = '';
+    setConnectionUrlPreview('', '');
     if (dom.dbPreviewHint) dom.dbPreviewHint.textContent = '';
-    if (dom.copyDbUrlBtn) {
-        dom.copyDbUrlBtn.disabled = true;
-        dom.copyDbUrlBtn.textContent = 'Copy';
-    }
     resetSeedFileUI('');
     setDbPreviewVisible(false);
     setFieldError('dbDraft', '');
@@ -82,8 +114,7 @@ export async function handleDbEngineSelection(engine, options = {}) {
     resetSeedFileUI(engine);
     ctx.isFetchingDbPreview = true;
     setDbPreviewVisible(true);
-    dom.dbConnectionUrlPreview.value = 'Generating unique database path...';
-    dom.copyDbUrlBtn.disabled = true;
+    setConnectionUrlPreview('', 'Generating unique database path...');
     if (dom.dbSeedFileInput) dom.dbSeedFileInput.disabled = true;
     if (dom.dbPreviewHint) dom.dbPreviewHint.textContent = '';
 
@@ -105,7 +136,7 @@ export async function handleDbEngineSelection(engine, options = {}) {
         const data = await parseJsonSafe(res);
         if (!res.ok || !data.draftId || !data.connectionUrl) {
             setDbPreviewVisible(false);
-            dom.dbConnectionUrlPreview.value = '';
+            setConnectionUrlPreview('', '');
             setFieldError('dbDraft', data.error || `Failed to generate database path (HTTP ${res.status}).`);
             return;
         }
@@ -119,8 +150,7 @@ export async function handleDbEngineSelection(engine, options = {}) {
             seedFileName: null
         };
 
-        dom.dbConnectionUrlPreview.value = ctx.activeDbDraft.connectionUrl;
-        dom.copyDbUrlBtn.disabled = false;
+        setConnectionUrlPreview(ctx.activeDbDraft.connectionUrl);
         if (dom.dbSeedFileInput) dom.dbSeedFileInput.disabled = false;
         updateDbPreviewHint(ctx.activeDbDraft);
 
@@ -128,7 +158,7 @@ export async function handleDbEngineSelection(engine, options = {}) {
     } catch (err) {
         if (seq !== ctx.dbPreviewRequestSeq) return;
         setDbPreviewVisible(false);
-        dom.dbConnectionUrlPreview.value = '';
+        setConnectionUrlPreview('', '');
         setFieldError('dbDraft', `Network error generating database path: ${err.message}`);
     } finally {
         if (seq === ctx.dbPreviewRequestSeq) {
@@ -209,8 +239,7 @@ export function restoreDbDraftFromSnapshot(snap) {
     if (savedDb && savedDb.id && savedDb.connectionUrl && !isExpired) {
         ctx.activeDbDraft = { ...savedDb };
         setDbPreviewVisible(true);
-        dom.dbConnectionUrlPreview.value = ctx.activeDbDraft.connectionUrl;
-        dom.copyDbUrlBtn.disabled = false;
+        setConnectionUrlPreview(ctx.activeDbDraft.connectionUrl);
         updateDbPreviewHint(ctx.activeDbDraft);
 
         if (dom.dbSeedFileInput) {
@@ -234,15 +263,18 @@ export function bindDbEvents({ onDirty = () => {} } = {}) {
     });
 
     dom.copyDbUrlBtn?.addEventListener('click', async () => {
-        if (!ctx.activeDbDraft.connectionUrl) return;
-        try {
-            await navigator.clipboard.writeText(ctx.activeDbDraft.connectionUrl);
-            dom.copyDbUrlBtn.textContent = 'Copied';
-            setTimeout(() => { dom.copyDbUrlBtn.textContent = 'Copy'; }, 1500);
-        } catch (_) {
-            dom.dbConnectionUrlPreview.select();
-            dom.copyDbUrlBtn.textContent = 'Select & Copy';
-            setTimeout(() => { dom.copyDbUrlBtn.textContent = 'Copy'; }, 1800);
+        const fullUri =
+            ctx.activeDbDraft.connectionUrl ||
+            dom.copyDbUrlBtn.dataset.copyValue ||
+            dom.dbConnectionUrlPreview?.dataset.copyValue ||
+            '';
+        if (!fullUri) return;
+
+        const ok = await copyToClipboard(fullUri);
+        showCopyButtonFeedback(dom.copyDbUrlBtn, ok);
+        if (!ok) {
+            dom.dbConnectionUrlPreview?.focus();
+            dom.dbConnectionUrlPreview?.select();
         }
     });
 
