@@ -122,3 +122,75 @@ export function isValidRelPath(val, allowDot = false) {
     if (allowDot && val === '.') return true;
     return REL_PATH_REGEX.test(val);
 }
+
+export async function copyToClipboard(text) {
+    const value = String(text ?? '');
+    if (!value) return false;
+
+    if (navigator.clipboard && window.isSecureContext) {
+        try {
+            await navigator.clipboard.writeText(value);
+            return true;
+        } catch (_) {
+            // Fall through to textarea fallback (HTTP / Tailscale / mobile)
+        }
+    }
+
+    const textarea = document.createElement('textarea');
+    textarea.value = value;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    textarea.style.fontSize = '16px';
+
+    document.body.appendChild(textarea);
+
+    const selection = document.getSelection();
+    const prevRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, value.length);
+
+    let ok = false;
+    try {
+        ok = document.execCommand('copy');
+    } catch (_) {
+        ok = false;
+    }
+
+    document.body.removeChild(textarea);
+
+    if (prevRange && selection) {
+        selection.removeAllRanges();
+        selection.addRange(prevRange);
+    }
+
+    return ok;
+}
+
+export function showCopyButtonFeedback(buttonEl, ok, labels = {}) {
+    if (!buttonEl) return;
+    if (!buttonEl.dataset.defaultLabel) {
+        buttonEl.dataset.defaultLabel = labels.defaultLabel || buttonEl.textContent.trim() || 'Copy';
+    }
+
+    if (buttonEl._copyResetTimer) {
+        clearTimeout(buttonEl._copyResetTimer);
+    }
+
+    const successLabel = labels.successLabel || 'Copied';
+    const errorLabel = labels.errorLabel || 'Copy failed';
+
+    buttonEl.textContent = ok ? successLabel : errorLabel;
+    buttonEl.classList.toggle('is-copied', ok);
+    buttonEl.classList.toggle('is-copy-error', !ok);
+
+    buttonEl._copyResetTimer = setTimeout(() => {
+        buttonEl.textContent = buttonEl.dataset.defaultLabel;
+        buttonEl.classList.remove('is-copied', 'is-copy-error');
+        buttonEl._copyResetTimer = null;
+    }, 1800);
+}
