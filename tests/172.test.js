@@ -23,8 +23,15 @@ test('scripts/update.sh implements root check, backup, .env sync, npm ci, permis
   // 1. Root privilege check
   assert.match(src, /EUID|id\s+-u/, 'Must verify root privileges');
 
-  // 2. Pre-update SQLite backup
-  assert.match(src, /\/var\/lib\/hostshell\/backups/, 'Must store backups in /var/lib/hostshell/backups');
+  // 2. Pre-update SQLite backup (literal or composed via VAR_LIB_DIR)
+  const hasLiteralBackupDir = /\/var\/lib\/hostshell\/backups/.test(src);
+  const hasDerivedBackupDir =
+    /VAR_LIB_DIR=.*\/var\/lib\/hostshell/.test(src) &&
+    /BACKUP_DIR=.*\$\{?VAR_LIB_DIR\}?\/backups/.test(src);
+  assert.ok(
+    hasLiteralBackupDir || hasDerivedBackupDir,
+    'Must store backups in /var/lib/hostshell/backups'
+  );
   assert.match(src, /pre-update-/, 'Backup filename must use pre-update- prefix');
 
   // 3. State snapshot for rollback
@@ -33,8 +40,15 @@ test('scripts/update.sh implements root check, backup, .env sync, npm ci, permis
   // 4. Release tag fetch (supports git fetch --tags and git -C <dir> fetch --tags)
   assert.match(src, /git(?:\s+-C\s+\S+)?\s+fetch\s+--tags/, 'Must fetch Git tags before checkout');
 
-  // 5. Non-destructive .env key synchronization
-  assert.match(src, /\/etc\/hostshell\/\.env/, 'Must sync new keys into /etc/hostshell/.env');
+  // 5. Non-destructive .env key synchronization (literal or composed via CONFIG_DIR)
+  const hasLiteralEnvFile = /\/etc\/hostshell\/\.env/.test(src);
+  const hasDerivedEnvFile =
+    /CONFIG_DIR=.*\/etc\/hostshell/.test(src) &&
+    /ENV_FILE=.*\$\{?CONFIG_DIR\}?\/\.env/.test(src);
+  assert.ok(
+    hasLiteralEnvFile || hasDerivedEnvFile,
+    'Must sync new keys into /etc/hostshell/.env'
+  );
   assert.match(src, /\.env\.example/, 'Must read new keys from .env.example');
 
   // 6. Production dependencies and strict data permissions

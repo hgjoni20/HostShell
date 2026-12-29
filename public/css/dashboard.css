@@ -5,11 +5,58 @@
     cursor: pointer;
     display: inline-flex;
     align-items: center;
+    flex-shrink: 0;
 }
 
 .brand-home-btn:hover .badge-type {
     border-color: var(--accent-border);
     color: var(--text-primary);
+}
+
+/* Header layout: keep header above cards and prevent clipping */
+.top-bar {
+    position: relative;
+    z-index: 100;
+    overflow: visible;
+}
+
+.header-container,
+.header-meta,
+.user-account-bar,
+.engine-indicator-wrap {
+    overflow: visible;
+}
+
+.header-container {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.breadcrumb {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.header-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+    width: auto;
+}
+
+.user-account-bar,
+.engine-indicator-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
 }
 
 .user-email-btn {
@@ -24,27 +71,79 @@
     color: var(--text-primary);
 }
 
+/* Engine status dot (higher specificity than .status-pill in components.css) */
+.status-pill.status-dot-btn {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    padding: 0;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #11161d;
+    border: 1px solid var(--border-subtle);
+    cursor: pointer;
+    transition: border-color 0.15s ease;
+}
+
+.status-pill.status-dot-btn:hover,
+.status-pill.status-dot-btn:focus-visible {
+    border-color: var(--accent-border);
+    outline: none;
+}
+
+.status-pill.status-dot-btn .dot,
+.status-pill.status-dot-btn.error .dot {
+    width: 10px;
+    height: 10px;
+    margin: 0;
+    border-radius: 50%;
+    background: #ef4444;
+    display: block;
+}
+
+.status-pill.status-dot-btn.is-online .dot {
+    background: #22c55e;
+}
+
+.engine-popover {
+    position: absolute;
+    top: calc(100% + 0.45rem);
+    right: 0;
+    white-space: nowrap;
+    padding: 0.4rem 0.65rem;
+    border-radius: 4px;
+    background: #11161d;
+    border: 1px solid var(--accent-border);
+    color: #f4f4f5;
+    font-size: 12px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    z-index: 130;
+}
+
 /* Header Account Dropdown Menu */
 .account-dropdown {
     position: absolute;
     top: calc(100% + 0.45rem);
     right: 0;
     min-width: 185px;
-    background: var(--bg-panel);
+    background: #11161d;
     border: 1px solid var(--accent-border);
     border-radius: 4px;
     padding: 0.35rem;
     display: flex;
     flex-direction: column;
     gap: 0.2rem;
-    z-index: 120;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+    z-index: 130;
 }
 
 .dropdown-item {
     width: 100%;
     text-align: left;
     background: transparent;
-    color: var(--text-secondary);
+    color: #e4e4e7;
     border: none;
     border-radius: 3px;
     padding: 0.5rem 0.7rem;
@@ -55,16 +154,19 @@
     transition: background-color 0.15s, color 0.15s;
 }
 
-.dropdown-item:hover {
+.dropdown-item:hover,
+.dropdown-item:focus-visible {
     background: var(--bg-input);
-    color: var(--text-primary);
+    color: #ffffff;
+    outline: none;
 }
 
 .dropdown-item-danger {
     color: #fca5a5;
 }
 
-.dropdown-item-danger:hover {
+.dropdown-item-danger:hover,
+.dropdown-item-danger:focus-visible {
     background: rgba(239, 68, 68, 0.14);
     color: #fecaca;
 }
@@ -80,6 +182,15 @@
     padding: 1.5rem;
     overflow-y: auto;
     z-index: 150;
+}
+
+/* Ensure .hidden always wins over flex/inline-flex rules above */
+.status-pill.status-dot-btn.hidden,
+.user-account-bar.hidden,
+.engine-popover.hidden,
+.account-dropdown.hidden,
+.modal-backdrop.hidden {
+    display: none;
 }
 
 /* Shared Compact Button */
@@ -215,6 +326,95 @@
     font-weight: 500;
 }
 
+/* Database URI preview & row truncation (PG / MySQL safe on mobile) */
+#dbPreviewBox {
+    min-width: 0;
+    max-width: 100%;
+}
+
+#dbPreviewBox > div:first-child,
+.db-uri-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    width: 100%;
+}
+
+#dbConnectionUrlPreview,
+.db-uri-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+
+.db-uri-text {
+    padding: 0.35rem 0.55rem;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    color: var(--text-primary);
+}
+
+/* HostShell Version & Updates (#171) */
+.version-header-badge {
+    margin-left: 0.4rem;
+}
+
+.version-control-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    min-width: 0;
+}
+
+.version-status-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.version-update-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    margin-top: 0.25rem;
+    min-width: 0;
+}
+
+.version-update-box.hidden {
+    display: none;
+}
+
+.version-cli-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.version-cli-input {
+    flex: 1 1 160px;
+    min-width: 0;
+    max-width: 260px;
+    font-family: var(--font-mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.version-release-notes {
+    max-height: 160px;
+    overflow: auto;
+    white-space: pre-wrap;
+}
+
 @media (max-width: 900px) {
     .overview-stats-grid {
         grid-template-columns: repeat(2, 1fr);
@@ -225,6 +425,41 @@
 }
 
 @media (max-width: 768px) {
+    .header-container {
+        flex-direction: row;
+        flex-wrap: nowrap;
+        align-items: center;
+        gap: 0.5rem;
+    }
+
+    .breadcrumb {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.2rem;
+        min-width: 0;
+    }
+
+    .header-meta {
+        width: auto;
+        justify-content: flex-end;
+    }
+
+    #headerTitle {
+        font-size: 0.95rem;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 100%;
+    }
+
+    .user-email-badge {
+        max-width: 105px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        display: inline-block;
+    }
+
     .dashboard-wrapper {
         margin: 1.25rem auto;
         padding: 0 1rem 2.25rem;
@@ -247,51 +482,8 @@
     .modal-backdrop {
         padding: 1rem;
     }
-}
 
-/* HostShell Version & Updates (#171) */
-.version-header-badge {
-    margin-left: 0.4rem;
-}
-
-.version-control-stack {
-    display: flex;
-    flex-direction: column;
-    gap: 0.55rem;
-}
-
-.version-status-row {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-}
-
-.version-update-box {
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-    margin-top: 0.25rem;
-}
-
-.version-update-box.hidden {
-    display: none;
-}
-
-.version-cli-row {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-}
-
-.version-cli-input {
-    max-width: 260px;
-    font-family: monospace;
-}
-
-.version-release-notes {
-    max-height: 160px;
-    overflow: auto;
-    white-space: pre-wrap;
+    .version-cli-input {
+        max-width: 100%;
+    }
 }

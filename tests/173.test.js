@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const GITATTRIBUTES_PATH = path.join(ROOT, '.gitattributes');
@@ -60,6 +61,23 @@ test('scripts/update.sh excludes test suites and smoke-test.js when syncing to /
   for (const excl of ['--exclude=tests', '--exclude=test', '--exclude=*.test.js', '--exclude=scripts/smoke-test.js']) {
     assert.ok(normalized.includes(excl), `scripts/update.sh must contain ${excl}`);
   }
+});
+
+test('scripts/update.sh has valid bash syntax and supports non-Git tarball updates with backup rollback', () => {
+  assert.ok(fs.existsSync(UPDATE_SCRIPT), 'Missing scripts/update.sh');
+  execFileSync('bash', ['-n', UPDATE_SCRIPT], { stdio: 'pipe' });
+
+  const content = fs.readFileSync(UPDATE_SCRIPT, 'utf8');
+
+  assert.match(content, /\[\[ -d "\$\{SOURCE_DIR\}\/\.git" \]\]/, 'update.sh must guard Git usage behind a .git check');
+  assert.match(content, /archive\/refs\/tags\/\$\{tag\}\.tar\.gz/, 'update.sh must support GitHub tag tarball fallback');
+  assert.match(content, /mktemp -d/, 'update.sh must extract release tarballs into a temporary directory');
+  assert.match(content, /trap cleanup EXIT/, 'update.sh must clean up temporary directories on exit');
+  assert.match(content, /APP_BACKUP_DIR/, 'update.sh must keep a pre-update backup for non-Git rollback');
+
+  // Ensure no unindented top-level git -C calls remain outside conditional blocks
+  const unguardedGitCall = /^git -C /m;
+  assert.doesNotMatch(content, unguardedGitCall, 'update.sh must not invoke git -C unconditionally at top level');
 });
 
 test('server.js and src/ have no runtime imports referencing tests/ or scripts/smoke-test.js', () => {

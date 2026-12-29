@@ -1,6 +1,12 @@
 import { state } from './state.js';
 import { parseJsonSafe, handleUnauthorized } from './api.js';
-import { escapeHtml, safeStorageGet, safeStorageSet } from './utils.js';
+import {
+    escapeHtml,
+    safeStorageGet,
+    safeStorageSet,
+    copyToClipboard,
+    showCopyButtonFeedback
+} from './utils.js';
 
 const STORAGE_KEY = 'hostshell_ui_prefs';
 const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{1,28}[a-z0-9]$/;
@@ -64,12 +70,14 @@ let hsReleaseNotesLink;
 let hsReleaseNotesPreview;
 let hsVersionFeedback;
 
+let deleteAccountKeydownBound = false;
 let usernameCheckTimer = null;
 let usernameCheckSeq = 0;
 
 let navigateTo = () => {};
 let onSignOut = async () => {};
 let onOpenProject = () => {};
+let onCloseHeaderMenus = () => {};
 
 function loadPrefs() {
     try {
@@ -205,6 +213,7 @@ export async function loadHostShellVersion(refresh = false) {
             hsUpdateDetailsBox?.classList.remove('hidden');
             if (hsUpdateCliCommand) {
                 hsUpdateCliCommand.value = 'sudo hostshell update';
+                hsUpdateCliCommand.dataset.copyValue = 'sudo hostshell update';
             }
             if (hsReleaseNotesLink) {
                 if (isSafeHttpsUrl(data.releaseUrl)) {
@@ -508,6 +517,7 @@ function closeDeleteAccountModal() {
 }
 
 export function openUserSettings(tab = 'profile') {
+    onCloseHeaderMenus();
     syncUserSettingsInfo();
     loadHostShellVersion(false);
     setUserTab(tab);
@@ -584,6 +594,7 @@ export function initUserSettingsModule(callbacks = {}) {
     navigateTo = callbacks.navigateTo || (() => {});
     onSignOut = callbacks.onSignOut || (async () => {});
     onOpenProject = callbacks.onOpenProject || (() => {});
+    onCloseHeaderMenus = callbacks.onCloseHeaderMenus || (() => {});
 
     applySavedPreferences();
 
@@ -643,13 +654,13 @@ export function initUserSettingsModule(callbacks = {}) {
     });
 
     hsCopyUpdateCmdBtn?.addEventListener('click', async () => {
-        const cmd = hsUpdateCliCommand?.value || 'sudo hostshell update';
-        try {
-            await navigator.clipboard.writeText(cmd);
-            if (hsVersionFeedback) hsVersionFeedback.textContent = 'Copied: sudo hostshell update';
-        } catch (_) {
-            hsUpdateCliCommand?.select();
-            if (hsVersionFeedback) hsVersionFeedback.textContent = 'Select and copy the command manually.';
+        const cmd = hsUpdateCliCommand?.dataset.copyValue || hsUpdateCliCommand?.value || 'sudo hostshell update';
+        const ok = await copyToClipboard(cmd);
+        showCopyButtonFeedback(hsCopyUpdateCmdBtn, ok);
+        if (hsVersionFeedback) {
+            hsVersionFeedback.textContent = ok
+                ? `Copied: ${cmd}`
+                : 'Could not copy automatically. Select and copy the command manually.';
         }
     });
 
@@ -657,6 +668,21 @@ export function initUserSettingsModule(callbacks = {}) {
 
     deleteAccountBtn?.addEventListener('click', openDeleteAccountModal);
     cancelDeleteAccountBtn?.addEventListener('click', closeDeleteAccountModal);
+
+    deleteAccountModal?.addEventListener('click', (e) => {
+        if (e.target === deleteAccountModal) {
+            closeDeleteAccountModal();
+        }
+    });
+
+    if (!deleteAccountKeydownBound) {
+        deleteAccountKeydownBound = true;
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && deleteAccountModal && !deleteAccountModal.classList.contains('hidden')) {
+                closeDeleteAccountModal();
+            }
+        });
+    }
 
     deleteAccountPasswordInput?.addEventListener('input', () => {
         if (errDeleteAccountPassword) errDeleteAccountPassword.textContent = '';

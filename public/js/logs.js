@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { isStaticService } from './utils.js';
+import { isStaticService, copyToClipboard, showCopyButtonFeedback } from './utils.js';
 import { parseJsonSafe, handleUnauthorized } from './api.js';
 import {
     detectBuildStage,
@@ -240,14 +240,8 @@ export function initLogsModule() {
     }
 
     copyLogsBtn?.addEventListener('click', async () => {
-        try {
-            const raw = detailLogsTerminal?.dataset.rawLogs ?? detailLogsTerminal?.textContent ?? '';
-            await navigator.clipboard.writeText(raw);
-            copyLogsBtn.textContent = 'Copied';
-            setTimeout(() => { copyLogsBtn.textContent = 'Copy'; }, 1500);
-        } catch (_) {
-            copyLogsBtn.textContent = 'Failed';
-            setTimeout(() => { copyLogsBtn.textContent = 'Copy'; }, 1500);
-        }
+        const raw = detailLogsTerminal?.dataset.rawLogs ?? detailLogsTerminal?.textContent ?? '';
+        const ok = await copyToClipboard(raw);
+        showCopyButtonFeedback(copyLogsBtn, ok);
     });
 }
