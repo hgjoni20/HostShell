@@ -96,13 +96,103 @@ function readLocalDraftStorage() {
     }
 }
 
+function getLatestServerDraft() {
+    const drafts = Array.isArray(state.cachedDrafts) ? state.cachedDrafts : [];
+    if (!drafts.length) return null;
+    return [...drafts].sort((a, b) => {
+        const ta = Date.parse(a?.updatedAt || a?.payload?.updatedAt || 0) || 0;
+        const tb = Date.parse(b?.updatedAt || b?.payload?.updatedAt || 0) || 0;
+        return tb - ta;
+    })[0] || null;
+}
+
+function getResumableDraftCandidate() {
+    const localSnap = readLocalDraftStorage();
+    const latestServer = getLatestServerDraft();
+
+    if (localSnap && hasMeaningfulDraftData(localSnap)) {
+        if (localSnap.draftId) {
+            const matchedServer = (state.cachedDrafts || []).find((d) => d.id === localSnap.draftId);
+            if (matchedServer) {
+                const localTs = Date.parse(localSnap.updatedAt || 0) || 0;
+                const serverTs = Date.parse(matchedServer.updatedAt || matchedServer.payload?.updatedAt || 0) || 0;
+                if (localTs > serverTs) {
+                    return {
+                        type: 'local',
+                        snap: localSnap,
+                        label: localSnap.serviceName || matchedServer.serviceName || 'Untitled'
+                    };
+                }
+                return {
+                    type: 'server',
+                    record: matchedServer,
+                    label: matchedServer.serviceName || matchedServer.payload?.serviceName || 'Untitled'
+                };
+            }
+
+            if (latestServer) {
+                return {
+                    type: 'server',
+                    record: latestServer,
+                    label: latestServer.serviceName || latestServer.payload?.serviceName || 'Untitled'
+                };
+            }
+
+            if (ctx.draftsLoaded) {
+                clearLocalDraftStorage();
+                return null;
+            }
+        }
+
+        return {
+            type: 'local',
+            snap: localSnap,
+            label: localSnap.serviceName || 'Untitled'
+        };
+    }
+
+    if (latestServer) {
+        return {
+            type: 'server',
+            record: latestServer,
+            label: latestServer.serviceName || latestServer.payload?.serviceName || 'Untitled'
+        };
+    }
+
+    return null;
+}
+
+function syncPendingDraftPromptBanner() {
+    if (ctx.activeProjectDraftId || ctx.isDirty || ctx.promptDismissed) return;
+    const candidate = getResumableDraftCandidate();
+    ctx.pendingResumableDraft = candidate;
+    if (candidate) {
+        const cleanLabel = candidate.label && candidate.label !== 'untitled-draft' && candidate.label !== 'Untitled'
+            ? ` "${candidate.label}"`
+            : '';
+        showRestoreBanner(`You have a saved draft${cleanLabel}.`, { mode: 'prompt' });
+    } else {
+        hideRestoreBanner();
+    }
+}
+
 function applySnapshotToForm(snap) {
     if (!snap || typeof snap !== 'object') return;
     clearAllFieldErrors();
     hideFeedback();
 
     ctx.activeProjectDraftId = snap.draftId || snap.id || null;
+    ctx.pendingResumableDraft = null;
+    ctx.promptDismissed = false;
+
     if (dom.serviceNameInput) dom.serviceNameInput.value = snap.serviceName || '';
+    if (dom.serviceNameStatus) {
+        dom.serviceNameStatus.textContent = '';
+        dom.serviceNameStatus.className = 'field-availability is-neutral';
+    }
+    ctx.serviceNameTaken = false;
+    ctx.isCheckingServiceName = false;
+
     if (dom.computePlanSelect) dom.computePlanSelect.value = snap.computePlan || 'standard';
     if (dom.repoUrlInput) dom.repoUrlInput.value = snap.repoUrl || '';
     if (dom.branchInput) dom.branchInput.value = snap.branch || 'main';
@@ -134,6 +224,10 @@ export function resetWizardState({ clearStorage = true } = {}) {
     lastExitSaveSignature = '';
 
     ctx.activeProjectDraftId = null;
+    ctx.pendingResumableDraft = null;
+    ctx.promptDismissed = false;
+    ctx.serviceNameTaken = false;
+    ctx.isCheckingServiceName = false;
     ctx.currentStep = 1;
     ctx.isDirty = false;
     ctx.lastServerSavedSignature = '';
@@ -144,6 +238,10 @@ export function resetWizardState({ clearStorage = true } = {}) {
     setDraftStatusText('');
 
     dom.form?.reset();
+    if (dom.serviceNameStatus) {
+        dom.serviceNameStatus.textContent = '';
+        dom.serviceNameStatus.className = 'field-availability is-neutral';
+    }
     if (dom.computePlanSelect) dom.computePlanSelect.value = 'standard';
     if (dom.branchInput) dom.branchInput.value = 'main';
     if (dom.buildCommandInput) dom.buildCommandInput.value = 'npm install';
@@ -151,6 +249,9 @@ export function resetWizardState({ clearStorage = true } = {}) {
     if (dom.startCommandInput) dom.startCommandInput.value = 'node server.js';
     if (dom.internalPortInput) dom.internalPortInput.value = '3000';
     if (dom.healthCheckPathInput) dom.healthCheckPathInput.value = '/';
+
+    if (dom.advancedRoutingToggle) dom.advancedRoutingToggle.setAttribute('aria-expanded', 'false');
+    dom.advancedRoutingPanel?.classList.add('hidden');
 
     setEnvRowsArray([{ key: 'NODE_ENV', val: 'production' }]);
     dom.bulkEnvPanel?.classList.add('hidden');
@@ -184,16 +285,43 @@ export function openNewProjectWizard(draftRecord = null) {
             payload: snap
         });
         const steps = getActiveSteps();
-        showRestoreBanner(`Editing saved draft "${snap.serviceName || 'Untitled'}" (Step ${steps.indexOf(ctx.currentStep) + 1}/${steps.length}).`);
+        showRestoreBanner(
+            `Editing saved draft "${snap.serviceName || 'Untitled'}" (Step ${steps.indexOf(ctx.currentStep) + 1}/${steps.length}).`,
+            { mode: 'editing' }
+        );
         return;
     }
 
-    const localSnap = readLocalDraftStorage();
-    if (localSnap && hasMeaningfulDraftData(localSnap)) {
-        applySnapshotToForm(localSnap);
-        showRestoreBanner(`Restored unfinished configuration${localSnap.serviceName ? ` for "${localSnap.serviceName}"` : ''}.`);
-    } else {
-        resetWizardState({ clearStorage: false });
+    // Start New Project with a clean, detached form; only offer to resume via the banner
+    resetWizardState({ clearStorage: false });
+    syncPendingDraftPromptBanner();
+}
+
+function resumePendingDraft() {
+    const candidate = ctx.pendingResumableDraft || getResumableDraftCandidate();
+    if (!candidate) {
+        hideRestoreBanner();
+        return;
+    }
+
+    ctx.pendingResumableDraft = null;
+    ctx.promptDismissed = false;
+
+    if (candidate.type === 'server' && candidate.record?.payload) {
+        openNewProjectWizard(candidate.record);
+        return;
+    }
+
+    if (candidate.type === 'local' && candidate.snap) {
+        wizardSessionEpoch += 1;
+        queuedSaveOptions = null;
+        lastExitSaveSignature = '';
+        applySnapshotToForm(candidate.snap);
+        const steps = getActiveSteps();
+        showRestoreBanner(
+            `Editing unfinished draft${candidate.snap.serviceName ? ` "${candidate.snap.serviceName}"` : ''} (Step ${steps.indexOf(ctx.currentStep) + 1}/${steps.length}).`,
+            { mode: 'editing' }
+        );
     }
 }
 
@@ -269,6 +397,10 @@ async function executeSaveDraftRequest({ silent = false, keepalive = false } = {
 
         if (data.draft?.id) {
             ctx.activeProjectDraftId = data.draft.id;
+            ctx.pendingResumableDraft = null;
+            if (ctx.bannerMode === 'prompt') {
+                hideRestoreBanner();
+            }
             snap.draftId = ctx.activeProjectDraftId;
             try {
                 localStorage.setItem(getLocalStorageKey(), JSON.stringify(snap));
@@ -385,19 +517,25 @@ export async function loadSavedDrafts() {
         });
         if (handleUnauthorized(res)) return;
         if (res.status === 404) {
+            ctx.draftsLoaded = false;
             state.cachedDrafts = [];
             renderDraftsGrid();
             return;
         }
         const data = await parseJsonSafe(res);
         if (res.ok && Array.isArray(data.drafts)) {
+            ctx.draftsLoaded = true;
             state.cachedDrafts = data.drafts;
             renderDraftsGrid();
+            if (state.activeView === 'newProject' && ctx.bannerMode !== 'editing') {
+                syncPendingDraftPromptBanner();
+            }
         }
     } catch (_) {}
 }
 
 export function clearDraftsOnLogout() {
+    ctx.draftsLoaded = false;
     state.cachedDrafts = [];
     renderDraftsGrid();
     resetWizardState({ clearStorage: false });
@@ -434,7 +572,18 @@ export function bindDraftEvents() {
         saveDraftToServer({ silent: false });
     });
 
+    dom.resumeDraftBtn?.addEventListener('click', () => {
+        resumePendingDraft();
+    });
+
     dom.discardDraftBtn?.addEventListener('click', async () => {
+        if (ctx.bannerMode === 'prompt') {
+            ctx.pendingResumableDraft = null;
+            ctx.promptDismissed = true;
+            hideRestoreBanner();
+            return;
+        }
+
         const draftToRemove = ctx.activeProjectDraftId;
         const pendingSave = inFlightSavePromise;
         resetWizardState({ clearStorage: true });
