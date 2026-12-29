@@ -30,6 +30,12 @@ export const dom = {};
 export const ctx = {
     currentStep: 1,
     activeProjectDraftId: null,
+    pendingResumableDraft: null,
+    bannerMode: 'hidden',
+    promptDismissed: false,
+    draftsLoaded: false,
+    serviceNameTaken: false,
+    isCheckingServiceName: false,
     isDirty: false,
     lastServerSavedSignature: '',
     dbPreviewRequestSeq: 0,
@@ -60,6 +66,7 @@ export function initWizardDom(callbacks = {}) {
     dom.draftsGrid = document.getElementById('draftsGrid');
     dom.draftRestoreBanner = document.getElementById('draftRestoreBanner');
     dom.draftRestoreText = document.getElementById('draftRestoreText');
+    dom.resumeDraftBtn = document.getElementById('resumeDraftBtn');
     dom.discardDraftBtn = document.getElementById('discardDraftBtn');
     dom.wizardStepper = document.getElementById('wizardStepper');
     dom.stepperPill4 = document.getElementById('stepperPill-4');
@@ -74,6 +81,7 @@ export function initWizardDom(callbacks = {}) {
 
     // Step 1
     dom.serviceNameInput = document.getElementById('serviceName');
+    dom.serviceNameStatus = document.getElementById('serviceNameAvailability');
     dom.previewUrlEl = document.getElementById('previewUrl');
     dom.computePlanSelect = document.getElementById('computePlan');
 
@@ -117,6 +125,8 @@ export function initWizardDom(callbacks = {}) {
     dom.applyBulkEnvBtn = document.getElementById('applyBulkEnvBtn');
 
     // Step 5
+    dom.advancedRoutingToggle = document.getElementById('toggleAdvancedRoutingBtn');
+    dom.advancedRoutingPanel = document.getElementById('advancedRoutingPanel');
     dom.healthCheckRow = document.getElementById('healthCheckRow');
     dom.healthCheckPathInput = document.getElementById('healthCheckPath');
     dom.customDomainInput = document.getElementById('customDomain');
@@ -179,14 +189,22 @@ export function setDraftStatusText(text) {
     }
 }
 
-export function showRestoreBanner(message) {
+export function showRestoreBanner(message, { mode = 'editing' } = {}) {
     if (!dom.draftRestoreBanner || !dom.draftRestoreText) return;
+    const isPrompt = mode === 'prompt';
+    ctx.bannerMode = isPrompt ? 'prompt' : 'editing';
     dom.draftRestoreText.textContent = message;
+    dom.resumeDraftBtn?.classList.toggle('hidden', !isPrompt);
+    if (dom.discardDraftBtn) {
+        dom.discardDraftBtn.textContent = isPrompt ? 'Dismiss' : 'Start Fresh';
+    }
     dom.draftRestoreBanner.classList.remove('hidden');
 }
 
 export function hideRestoreBanner() {
+    ctx.bannerMode = 'hidden';
     dom.draftRestoreBanner?.classList.add('hidden');
+    dom.resumeDraftBtn?.classList.add('hidden');
 }
 
 export function updateRoutePreview() {
