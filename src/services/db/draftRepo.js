@@ -1,5 +1,24 @@
 const fs = require('fs');
 const { db } = require('./connection');
+const {
+    isEncryptedPayload,
+    encryptSecretPayload,
+    decryptSecretPayload
+} = require('../cryptoService');
+
+function encryptFieldIfPresent(value) {
+    if (!value) return '';
+    return isEncryptedPayload(value) ? value : encryptSecretPayload(value);
+}
+
+function decryptDbDraftRow(row) {
+    if (!row) return row;
+    return {
+        ...row,
+        db_pass: row.db_pass ? decryptSecretPayload(row.db_pass) : '',
+        connection_url: row.connection_url ? decryptSecretPayload(row.connection_url) : ''
+    };
+}
 
 // --- Database Drafts ---
 function purgeExpiredDbDrafts() {
@@ -28,11 +47,14 @@ function purgeExpiredDbDrafts() {
 
 function createDbDraft({ id, userId, engine, dbName, dbUser, dbPass, connectionUrl, expiresAtIso }) {
     purgeExpiredDbDrafts();
+    const encryptedDbPass = encryptFieldIfPresent(dbPass || '');
+    const encryptedConnectionUrl = encryptFieldIfPresent(connectionUrl || '');
+
     db.prepare(`
         INSERT INTO db_drafts (
             id, user_id, engine, db_name, db_user, db_pass, connection_url, consumed, expires_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
-    `).run(id, userId, engine, dbName, dbUser || '', dbPass || '', connectionUrl, expiresAtIso);
+    `).run(id, userId, engine, dbName, dbUser || '', encryptedDbPass, encryptedConnectionUrl, expiresAtIso);
 
     return {
         id,
@@ -45,11 +67,12 @@ function createDbDraft({ id, userId, engine, dbName, dbUser, dbPass, connectionU
 function getValidDbDraftForUser(draftId, userId) {
     purgeExpiredDbDrafts();
     const nowIso = new Date().toISOString();
-    return db.prepare(`
+    const row = db.prepare(`
         SELECT *
         FROM db_drafts
         WHERE id = ? AND user_id = ? AND consumed = 0 AND expires_at > ?
     `).get(draftId, userId, nowIso);
+    return decryptDbDraftRow(row);
 }
 
 function attachSeedToDbDraft(draftId, userId, seedFilePath, seedOriginalName) {
