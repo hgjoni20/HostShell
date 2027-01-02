@@ -171,6 +171,35 @@ sync_env_keys() {
   chmod 0600 "$ENV_FILE"
   log_info "Env sync complete (${added} new key(s) added)."
 }
+ensure_encryption_key() {
+  if [[ ! -f "$ENV_FILE" ]]; then
+    return 0
+  fi
+
+  local current_key=""
+  current_key="$(grep -E '^[[:space:]]*ENCRYPTION_KEY=' "$ENV_FILE" | tail -n 1 | cut -d'=' -f2- | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^["'\'']//' -e 's/["'\'']$//' || true)"
+
+  if [[ -n "$current_key" && ! "$current_key" =~ ^(change_me|changeme|your_|replace_|example|placeholder|secret) ]]; then
+    log_info "Preserving existing ENCRYPTION_KEY in ${ENV_FILE}."
+    return 0
+  fi
+
+  local new_key=""
+  if command -v openssl >/dev/null 2>&1; then
+    new_key="$(openssl rand -hex 32)"
+  else
+    new_key="$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")"
+  fi
+
+  if grep -qE '^[[:space:]]*#?[[:space:]]*ENCRYPTION_KEY=' "$ENV_FILE"; then
+    sed -i "s|^[[:space:]]*#\?[[:space:]]*ENCRYPTION_KEY=.*|ENCRYPTION_KEY=${new_key}|" "$ENV_FILE"
+  else
+    echo "ENCRYPTION_KEY=${new_key}" >> "$ENV_FILE"
+  fi
+
+  chmod 0600 "$ENV_FILE"
+  log_info "Generated new ENCRYPTION_KEY in ${ENV_FILE}."
+}
 
 sync_systemd_unit() {
   if [[ ! -f "$SERVICE_UNIT_FILE" ]]; then
@@ -502,6 +531,7 @@ if ! sync_files "$UPDATE_SOURCE_DIR"; then
   rollback
 fi
 sync_env_keys
+ensure_encryption_key
 if ! sync_systemd_unit; then
   rollback
 fi

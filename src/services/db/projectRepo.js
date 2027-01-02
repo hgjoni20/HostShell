@@ -1,10 +1,63 @@
 const { db } = require('./connection');
+const {
+    isEncryptedPayload,
+    encryptSecretPayload,
+    decryptSecretPayload
+} = require('../cryptoService');
 
 const parsedMaxBuildLogBytes = Number(process.env.MAX_BUILD_LOG_BYTES);
 const MAX_BUILD_LOG_BYTES =
     Number.isFinite(parsedMaxBuildLogBytes) && parsedMaxBuildLogBytes >= 1024
         ? Math.floor(parsedMaxBuildLogBytes)
         : 32 * 1024;
+
+function encryptEnvJsonForStorage(envJson) {
+    if (envJson === null || envJson === undefined || envJson === '') {
+        return encryptSecretPayload('{}');
+    }
+    if (typeof envJson === 'string') {
+        if (isEncryptedPayload(envJson)) return envJson;
+        return encryptSecretPayload(envJson);
+    }
+    return encryptSecretPayload(JSON.stringify(envJson));
+}
+
+function maskConfigSecrets(config) {
+    if (!config || typeof config !== 'object') return {};
+    const cloned = { ...config };
+    if (cloned.environment && typeof cloned.environment === 'object') {
+        const masked = {};
+        for (const key of Object.keys(cloned.environment)) {
+            masked[key] = '••••••••';
+        }
+        cloned.environment = masked;
+    }
+    return cloned;
+}
+
+function sanitizeConfigJsonForStorage(configJson) {
+    if (typeof configJson !== 'string' || !configJson.trim()) {
+        return configJson;
+    }
+    try {
+        const parsed = JSON.parse(configJson);
+        if (parsed && typeof parsed === 'object' && parsed.environment && typeof parsed.environment === 'object') {
+            return JSON.stringify(maskConfigSecrets(parsed));
+        }
+    } catch (_) {}
+    return configJson;
+}
+
+function decryptProjectRow(row) {
+    if (!row) return row;
+    if (typeof row.env_json === 'string' && row.env_json.length > 0) {
+        return {
+            ...row,
+            env_json: decryptSecretPayload(row.env_json)
+        };
+    }
+    return row;
+}
 
 const upsertStmt = db.prepare(`
     INSERT INTO projects (
@@ -66,7 +119,12 @@ const prepareDeploymentAtomic = db.transaction((serviceName, userId, buildRecord
     }
 
     const dbRecord = buildRecordFn(hostPort);
-    upsertStmt.run(dbRecord);
+    const recordToPersist = {
+        ...dbRecord,
+        env_json: encryptEnvJsonForStorage(dbRecord.env_json),
+        config_json: sanitizeConfigJsonForStorage(dbRecord.config_json)
+    };
+    upsertStmt.run(recordToPersist);
 
     return { hostPort, dbRecord, existed: Boolean(existing) };
 });
@@ -118,19 +176,6 @@ function updateProjectDatabaseInfo(name, dbEngine, dbStoragePath = null) {
     `).run(dbEngine, dbStoragePath, new Date().toISOString(), name);
 }
 
-function maskConfigSecrets(config) {
-    if (!config || typeof config !== 'object') return {};
-    const cloned = { ...config };
-    if (cloned.environment && typeof cloned.environment === 'object') {
-        const masked = {};
-        for (const key of Object.keys(cloned.environment)) {
-            masked[key] = '••••••••';
-        }
-        cloned.environment = masked;
-    }
-    return cloned;
-}
-
 function mapProjectRow(row) {
     let parsedConfig = {};
     try {
@@ -171,11 +216,13 @@ function getProjectsByUser(userId) {
 }
 
 function getProjectByName(name) {
-    return db.prepare('SELECT * FROM projects WHERE name = ?').get(name);
+    return decryptProjectRow(db.prepare('SELECT * FROM projects WHERE name = ?').get(name));
 }
 
 function getProjectByNameForUser(name, userId) {
-    return db.prepare('SELECT * FROM projects WHERE name = ? AND user_id = ?').get(name, userId);
+    return decryptProjectRow(
+        db.prepare('SELECT * FROM projects WHERE name = ? AND user_id = ?').get(name, userId)
+    );
 }
 
 function findProjectByCustomDomain(customDomain, excludeServiceName = null) {
@@ -218,6 +265,8 @@ function updateProjectStatus(name, status, containerId = null, lastError = undef
 
 function updateProjectSettings(name, userId, { repoUrl, branch, envJson, containerPort, url, configJson }) {
     const now = new Date().toISOString();
+    const encryptedEnvJson = encryptEnvJsonForStorage(envJson);
+    const sanitizedConfigJson = sanitizeConfigJsonForStorage(configJson);
     const info = db.prepare(`
         UPDATE projects
         SET repo_url = ?,
@@ -228,7 +277,7 @@ function updateProjectSettings(name, userId, { repoUrl, branch, envJson, contain
             config_json = ?,
             updated_at = ?
         WHERE name = ? AND user_id = ?
-    `).run(repoUrl, branch, envJson, containerPort, url, configJson, now, name, userId);
+    `).run(repoUrl, branch, encryptedEnvJson, containerPort, url, sanitizedConfigJson, now, name, userId);
 
     return { changes: info.changes, updatedAt: now };
 }
@@ -240,7 +289,7 @@ function updateProjectMaintenance(name, userId, enabled, configJson) {
             config_json = ?,
             updated_at = ?
         WHERE name = ? AND user_id = ?
-    `).run(enabled ? 1 : 0, configJson, new Date().toISOString(), name, userId);
+    `).run(enabled ? 1 : 0, sanitizeConfigJsonForStorage(configJson), new Date().toISOString(), name, userId);
 }
 
 const renameProjectAtomic = db.transaction((oldName, newName, userId, { url, configJson, dbStoragePath }) => {
@@ -267,7 +316,7 @@ const renameProjectAtomic = db.transaction((oldName, newName, userId, { url, con
             db_storage_path = COALESCE(?, db_storage_path),
             updated_at = ?
         WHERE name = ? AND user_id = ?
-    `).run(newName, url, configJson, dbStoragePath, now, oldName, userId);
+    `).run(newName, url, sanitizeConfigJsonForStorage(configJson), dbStoragePath, now, oldName, userId);
 
     db.prepare(`
         UPDATE db_drafts

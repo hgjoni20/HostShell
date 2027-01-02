@@ -11,6 +11,7 @@ const {
     runWithPgPass,
     runWithMysqlDefaultsFile
 } = require('../dbProvisionService');
+const { decryptJsonPayload } = require('../cryptoService');
 const {
     SQL_DUMP_TIMEOUT_MS,
     SERVICE_SLUG_REGEX,
@@ -58,7 +59,7 @@ function resolveManagedSqlDbName(projectRow, dbConn) {
 
     const envObjects = [];
     try {
-        const envObj = JSON.parse(projectRow.env_json || '{}');
+        const envObj = decryptJsonPayload(projectRow.env_json, null);
         if (envObj && typeof envObj === 'object') envObjects.push(envObj);
     } catch (_) {}
     if (cfgObj?.environment && typeof cfgObj.environment === 'object') {

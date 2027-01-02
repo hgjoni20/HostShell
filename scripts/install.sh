@@ -432,6 +432,14 @@ else
   log_info "Preserving existing OTP_SECRET in ${ENV_FILE}."
 fi
 
+EXISTING_ENCRYPTION_KEY="$(get_env_var "ENCRYPTION_KEY")"
+if is_missing_or_placeholder "$EXISTING_ENCRYPTION_KEY"; then
+  set_env_var "ENCRYPTION_KEY" "$(openssl rand -hex 32)"
+  log_success "Generated new ENCRYPTION_KEY."
+else
+  log_info "Preserving existing ENCRYPTION_KEY in ${ENV_FILE}."
+fi
+
 set_env_var "NODE_ENV" "production"
 set_env_var "PORT" "4000"
 set_env_var "HOST" "127.0.0.1"
